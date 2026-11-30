@@ -23,6 +23,8 @@ PI_SOURCE="$REPO_ROOT/plugins/pi"
 AGENT_DIR="${PI_CODING_AGENT_DIR:-$HOME/.pi/agent}"
 LIST_ONLY=0
 PLUGINS=""
+SKIP_PERSONAS=0
+PERSONA_SOURCE="$REPO_ROOT/personas"
 
 # 目录名 -> 安装短名。persona 与 persona-old 都注册 /persona，只能启用其中一个。
 ALL_NAMES="pi-cmd-guard pi-retry-level pi-remote pi-lab pi-persona pi-rewind pi-persona-old"
@@ -43,9 +45,10 @@ dir_for() {
 
 while [ $# -gt 0 ]; do
     case "$1" in
-        -l|--list)    LIST_ONLY=1; shift ;;
-        -p|--plugins) PLUGINS="${2//,/ }"; shift 2 ;;
-        -h|--help)    sed -n '2,20p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 0 ;;
+        -l|--list)         LIST_ONLY=1; shift ;;
+        -p|--plugins)      PLUGINS="${2//,/ }"; shift 2 ;;
+        --skip-personas)   SKIP_PERSONAS=1; shift ;;
+        -h|--help)         sed -n '2,22p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 0 ;;
         *) echo "Unknown option: $1" >&2; exit 1 ;;
     esac
 done
@@ -85,6 +88,19 @@ if [ "$LIST_ONLY" = "1" ]; then
         printf '%-18s %-14s %s\n' "$name" "$dir" "$state"
     done
     echo
+    if [ -d "$PERSONA_SOURCE" ]; then
+        echo 'Personas:'
+        for f in "$PERSONA_SOURCE"/*.md; do
+            [ -f "$f" ] || continue
+            base="$(basename "$f")"
+            dest="$AGENT_DIR/personas/$base"
+            if [ ! -f "$dest" ]; then state='not installed'
+            elif cmp -s "$f" "$dest"; then state='up to date'
+            else state='differs from repo'; fi
+            printf '  %-28s %s\n' "$base" "$state"
+        done
+        echo
+    fi
     LEGACY="$(printf '%s\n' "$INSTALLED" | grep -E '/|\\' | grep -vE '^(npm|git|github|https?|ssh|builtin):' || true)"
     if [ -n "$LEGACY" ]; then
         echo "Long-path entries found (should be short names):"
@@ -183,6 +199,32 @@ for name in $PLUGINS; do
     fi
     echo "Installed: $name"
 done
+
+# 人设同步：<agentDir>/personas/<name>.md，文件名就是人设名。
+if [ "$SKIP_PERSONAS" != "1" ] && [ -d "$PERSONA_SOURCE" ]; then
+    shopt -s nullglob
+    persona_files=("$PERSONA_SOURCE"/*.md)
+    shopt -u nullglob
+    if [ ${#persona_files[@]} -gt 0 ]; then
+        mkdir -p "$AGENT_DIR/personas"
+        stamp="$(date +%Y%m%d-%H%M%S)"
+        for f in "${persona_files[@]}"; do
+            base="$(basename "$f")"
+            dest="$AGENT_DIR/personas/$base"
+            if [ -f "$dest" ]; then
+                if cmp -s "$f" "$dest"; then
+                    echo "Persona up to date: $base"
+                    continue
+                fi
+                # 内容不同：本地版本先备份，避免直接覆盖丢改动
+                cp "$dest" "$dest.bak-$stamp"
+                echo "Backed up local persona: $base.bak-$stamp"
+            fi
+            cp "$f" "$dest"
+            echo "Persona installed: $base"
+        done
+    fi
+fi
 
 echo
 echo "Done. Reopen the Pi session, or run /reload in an existing one."

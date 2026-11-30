@@ -2,6 +2,9 @@
 
 这个仓库保存我自己维护的智能体插件源码。Pi 插件按独立目录管理，每个插件都可以单独安装，也可以通过根目录的 `package.json` 一次加载全部入口。
 
+> **用 AI 智能体安装？** 先让它读 [`AGENTS.md`](AGENTS.md)。
+> 那里写了完整的安装流程、命名约定和排查方法，避免装出长路径、重复加载这类问题。
+
 ## Pi 插件
 
 | 插件 | 安装短名 | 功能 | 入口 |
@@ -68,6 +71,25 @@ Pi Web 的插件页和 `pi list` 直接显示这个字符串，短名比长路�
 
 默认安装 `pi-cmd-guard`、`pi-retry-level`、`pi-remote`、`pi-lab`、`pi-rewind`。
 `pi-persona` 和 `pi-persona-old` 都注册 `/persona`，脚本不会默认装任何一个，需要时显式指定，且两者只能选一个。
+
+## 人设文件（personas/）
+
+`personas/*.md` 是配合 `pi-persona` / `pi-persona-old` 使用的人设文件。
+**文件名就是人设名**，插件按文件名列出人设，改文件名等于改人设名。
+
+安装脚本会把这些文件复制到 `<agentDir>/personas/`（默认 `~/.pi/agent/personas/`）：
+
+```text
+personas/keysmith.md   ->  ~/.pi/agent/personas/keysmith.md
+personas/破甲.md        ->  ~/.pi/agent/personas/破甲.md
+```
+
+- 本地已存在但内容不同时，先备份成 `<名字>.md.bak-<时间戳>` 再覆盖，不会直接丢掉本地改动。
+- 内容一致时显示 `up to date`，不重复写入。
+- 加 `-SkipPersonas`（PowerShell）或 `--skip-personas`（shell）可跳过。
+- 只想看状态不写入：`-List` / `-l` 会一并列出每个人设的同步状态。
+
+装完后用 `/persona` 菜单选择人设，或 `/persona list` 查看。
 
 ### 为什么不要直接 `pi install ./plugins/pi/xxx`
 

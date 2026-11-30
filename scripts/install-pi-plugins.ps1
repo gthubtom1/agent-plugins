@@ -20,6 +20,13 @@
 .PARAMETER Plugins
     要安装的插件短名，默认安装全部 Pi 插件。可用 -Plugins pi-lab,pi-remote 只装部分。
 
+.PARAMETER Personas
+    从仓库的 personas/ 目录把人设文件复制到 <agentDir>/personas/。
+    人设文件名就是人设名，已存在且内容不同的文件会先备份再覆盖。
+
+.PARAMETER SkipPersonas
+    跳过人设同步。默认只要仓库里有 personas/*.md 就会同步。
+
 .PARAMETER AgentDir
     Pi 的 agent 目录，默认 ~/.pi/agent。DSH 或其他宿主请显式指定。
 
@@ -34,12 +41,16 @@
 
 .EXAMPLE
     powershell -ExecutionPolicy Bypass -File .\scripts\install-pi-plugins.ps1 -List
+
+.EXAMPLE
+    powershell -ExecutionPolicy Bypass -File .\scripts\install-pi-plugins.ps1 -SkipPersonas
 #>
 [CmdletBinding()]
 param(
     [string[]] $Plugins,
     [string]   $AgentDir,
-    [switch]   $List
+    [switch]   $List,
+    [switch]   $SkipPersonas
 )
 
 $ErrorActionPreference = 'Stop'
@@ -99,6 +110,24 @@ function Get-InstalledSources {
 $settingsPath = Join-Path $AgentDir 'settings.json'
 $installed = Get-InstalledSources -SettingsPath $settingsPath
 
+# Get-FileHash is missing in some Windows PowerShell 5.1 setups (broken
+# Microsoft.PowerShell.Utility module), so hash through .NET directly.
+function Get-FileHashText {
+    param([string] $Path)
+    try {
+        $sha = [System.Security.Cryptography.SHA256]::Create()
+        try {
+            $stream = [System.IO.File]::OpenRead($Path)
+            try {
+                return [System.BitConverter]::ToString($sha.ComputeHash($stream))
+            }
+            finally { $stream.Dispose() }
+        }
+        finally { $sha.Dispose() }
+    }
+    catch { return $null }
+}
+
 if ($List) {
     Write-Host "agentDir: $AgentDir"
     Write-Host ''
@@ -116,6 +145,23 @@ if ($List) {
                   else                     { 'not installed' }
         Write-Host ('{0,-18} {1,-14} {2}' -f $name, $k, $state)
     }
+
+    # 人设文件状态
+    $personaSource = Join-Path $repoRoot 'personas'
+    if (Test-Path $personaSource) {
+        Write-Host ''
+        Write-Host 'Personas:'
+        $personaTarget = Join-Path $AgentDir 'personas'
+        Get-ChildItem $personaSource -Filter '*.md' -File | ForEach-Object {
+            $dest   = Join-Path $personaTarget $_.Name
+            $exists = Test-Path $dest
+            $state  = if (-not $exists) { 'not installed' }
+                      elseif ((Get-FileHashText $_.FullName) -eq (Get-FileHashText $dest)) { 'up to date' }
+                      else { 'differs from repo' }
+            Write-Host ('  {0,-28} {1}' -f $_.Name, $state)
+        }
+    }
+
     Write-Host ''
     $legacy = $installed | Where-Object { $_ -match '\\' -or $_ -match '/plugins/' }
     if ($legacy) {
@@ -225,6 +271,37 @@ foreach ($name in $Plugins) {
 
 if ($null -eq $previousAgentDir) { Remove-Item Env:PI_CODING_AGENT_DIR -ErrorAction SilentlyContinue }
 else { $env:PI_CODING_AGENT_DIR = $previousAgentDir }
+
+# 人设同步：<agentDir>/personas/<name>.md，文件名就是人设名。
+# 只在仓库有 personas/*.md 且未指定 -SkipPersonas 时执行。
+if (-not $SkipPersonas) {
+    $personaSource = Join-Path $repoRoot 'personas'
+    if (Test-Path $personaSource) {
+        $files = @(Get-ChildItem $personaSource -Filter '*.md' -File)
+        if ($files.Count -gt 0) {
+            $personaTarget = Join-Path $AgentDir 'personas'
+            if (-not (Test-Path $personaTarget)) {
+                New-Item -ItemType Directory -Path $personaTarget -Force | Out-Null
+            }
+            $stamp = Get-Date -Format 'yyyyMMdd-HHmmss'
+            foreach ($file in $files) {
+                $dest = Join-Path $personaTarget $file.Name
+                if (Test-Path $dest) {
+                    if ((Get-FileHashText $file.FullName) -eq (Get-FileHashText $dest)) {
+                        Write-Host "Persona up to date: $($file.Name)"
+                        continue
+                    }
+                    # 内容不同：本地版本先备份，避免直接覆盖丢改动
+                    $backup = "$dest.bak-$stamp"
+                    Copy-Item $dest $backup -Force
+                    Write-Host "Backed up local persona: $(Split-Path $backup -Leaf)"
+                }
+                Copy-Item $file.FullName $dest -Force
+                Write-Host "Persona installed: $($file.Name)"
+            }
+        }
+    }
+}
 
 Write-Host ''
 Write-Host 'Done. Reopen the Pi session, or run /reload in an existing one.' -ForegroundColor Green
