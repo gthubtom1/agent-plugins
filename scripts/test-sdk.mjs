@@ -39,6 +39,17 @@ try {
     assert.deepEqual(errors, [], `load errors in ${pkg}`);
     assert.deepEqual(extensions.map(e => resolve(e.resolvedPath)).sort(), expectedPaths.map(p => resolve(p)).sort());
     assert.deepEqual(extensions.flatMap(e => [...e.commands.keys()]).sort(), [...expectedCommands].sort());
+    const lab = extensions.find(e => e.commands.has("lab"));
+    if (lab) {
+      const localPhrases = join(agentDir, "lab", "phrases.json");
+      const bundledPhrases = join(root, "plugins", "pi", "lab", "phrases.json");
+      const ctx = { hasUI: false, ui: { notify: (message) => assert.fail(message) } };
+      for (const handler of lab.handlers.get("session_start") ?? []) {
+        await handler({ type: "session_start", reason: "startup" }, ctx);
+      }
+      assert.equal(readFileSync(localPhrases, "utf8"), readFileSync(bundledPhrases, "utf8"),
+        "the real LAB entry must seed phrases into the custom agent directory");
+    }
     console.log(`OK ${pkg} → ${expectedCommands.map(c => "/" + c).join(", ")}`);
   }
   const entries = [];

@@ -1,12 +1,14 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { registerLab } from "../lib/menu.ts";
-import { addPhrase, readPhrases, replacePhrase } from "../lib/store.ts";
+import { addPhrase, initializePhrases, readPhrases, replacePhrase } from "../lib/store.ts";
 
-function fixture(t) {
+const bundledFile = new URL("../phrases.json", import.meta.url);
+
+function fixture(t, defaultsFile) {
   const dir = mkdtempSync(join(tmpdir(), "pi-lab-test-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const file = join(dir, "phrases.json");
@@ -20,7 +22,7 @@ function fixture(t) {
     on: (name, fn) => events.set(name, fn),
     sendUserMessage: () => assert.fail("Must never send a message"),
     sendMessage: () => assert.fail("Must never add conversation messages"),
-  }, file);
+  }, file, defaultsFile);
   const ctx = { hasUI: true, ui: {
     setEditorText: (text) => injected.push(text),
     notify: (...args) => notices.push(args),
@@ -31,6 +33,66 @@ function fixture(t) {
   } };
   return { file, commands, events, ctx, injected, notices, status };
 }
+
+test("a new profile imports the bundled phrases on startup and preserves exact multiline text", async (t) => {
+  const f = fixture(t, bundledFile);
+  const bundled = readPhrases(bundledFile);
+  assert.ok(bundled.phrases.length > 0);
+  await f.events.get("session_start")({}, f.ctx);
+  assert.deepEqual(readPhrases(f.file), bundled);
+  assert.equal(readFileSync(f.file, "utf8"), readFileSync(bundledFile, "utf8"));
+  f.ctx.ui.select = async (_title, options) => options[0];
+  await f.commands.get("lab").handler("", f.ctx);
+  assert.deepEqual(f.injected, [`lab:${bundled.phrases[0].text}`]);
+});
+
+test("opening the menu also initializes a new custom profile without a startup event", async (t) => {
+  const f = fixture(t, bundledFile);
+  await f.commands.get("LAB").handler("", f.ctx);
+  assert.deepEqual(readPhrases(f.file), readPhrases(bundledFile));
+  assert.deepEqual(f.notices, []);
+});
+
+test("reload keeps local edits and deletions, including an intentionally empty list", async (t) => {
+  const f = fixture(t, bundledFile);
+  await f.events.get("session_start")({}, f.ctx);
+  const first = readPhrases(f.file).phrases[0];
+  replacePhrase(f.file, first, "本地修改\n保留换行");
+  addPhrase(f.file, "本地新增");
+  const edited = readFileSync(f.file, "utf8");
+  await f.events.get("session_start")({}, f.ctx);
+  assert.equal(readFileSync(f.file, "utf8"), edited);
+  for (const phrase of readPhrases(f.file).phrases) replacePhrase(f.file, phrase);
+  assert.equal(initializePhrases(f.file, bundledFile), false);
+  await f.commands.get("lab").handler("", f.ctx);
+  await f.events.get("session_start")({}, f.ctx);
+  assert.deepEqual(readPhrases(f.file).phrases, []);
+});
+
+test("existing local data is preserved even when the bundled file is unavailable", (t) => {
+  const f = fixture(t);
+  addPhrase(f.file, "已有常用语");
+  const before = readFileSync(f.file, "utf8");
+  assert.equal(initializePhrases(f.file, `${f.file}.missing`), false);
+  assert.equal(readFileSync(f.file, "utf8"), before);
+  writeFileSync(f.file, "{broken", "utf8");
+  assert.equal(initializePhrases(f.file, bundledFile), false);
+  assert.equal(readFileSync(f.file, "utf8"), "{broken");
+});
+
+test("missing or invalid bundled data reports an error without creating local phrase data", async (t) => {
+  const f = fixture(t);
+  const badDefaults = `${f.file}.defaults`;
+  assert.throws(() => initializePhrases(f.file, badDefaults), /ENOENT/);
+  assert.equal(existsSync(f.file), false);
+  writeFileSync(badDefaults, '{"version":1,"phrases":[{"id":"x","text":""}]}', "utf8");
+  assert.throws(() => initializePhrases(f.file, badDefaults), /格式无效/);
+  assert.equal(existsSync(f.file), false);
+  const broken = fixture(t, badDefaults);
+  await broken.events.get("session_start")({}, broken.ctx);
+  assert.equal(broken.notices[0][1], "error");
+  assert.equal(existsSync(broken.file), false);
+});
 
 test("saved phrases survive a new menu instance and inject exact prefix without sending", async (t) => {
   const f = fixture(t);

@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { constants, copyFileSync, lstatSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 
 export interface Phrase {
@@ -27,6 +27,27 @@ export function readPhrases(file: string): LabData {
     return true;
   })) throw new Error(`常用语文件格式无效，请检查 ${file}；原文件未改动。`);
   return data;
+}
+
+/** Seed a new profile once; even an empty or damaged local file belongs to the user. */
+export function initializePhrases(file: string, defaultsFile: string): boolean {
+  try {
+    lstatSync(file);
+    return false;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+  }
+  // Validate before creating a local copy. copyFileSync also reports missing defaults.
+  readPhrases(defaultsFile);
+  mkdirSync(dirname(file), { recursive: true });
+  try {
+    copyFileSync(defaultsFile, file, constants.COPYFILE_EXCL);
+    return true;
+  } catch (error) {
+    // Another Pi process may have initialized this profile in the meantime.
+    if ((error as NodeJS.ErrnoException).code === "EEXIST") return false;
+    throw error;
+  }
 }
 
 /** Read and write synchronously so sessions in one Pi Web process cannot interleave mutations. */

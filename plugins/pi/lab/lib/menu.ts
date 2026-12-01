@@ -1,11 +1,14 @@
 import type { ExtensionAPI, ExtensionCommandContext, ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { addPhrase, phraseLabel, readPhrases, replacePhrase, type Phrase } from "./store.ts";
+import { addPhrase, initializePhrases, phraseLabel, readPhrases, replacePhrase, type Phrase } from "./store.ts";
 
 const ADD = "＋ 新增常用语";
 const EDIT = "✎ 修改常用语";
 const DELETE = "× 删除常用语";
 
-export function registerLab(pi: ExtensionAPI, file: string): void {
+export function registerLab(pi: ExtensionAPI, file: string, defaultsFile?: string): void {
+  const initialize = () => {
+    if (defaultsFile) initializePhrases(file, defaultsFile);
+  };
   const paintStatus = (ctx: ExtensionContext) => {
     if (ctx.hasUI) ctx.ui.setStatus("command:/lab", "常用");
   };
@@ -80,13 +83,21 @@ export function registerLab(pi: ExtensionAPI, file: string): void {
 
   const handler = async (_args: string, ctx: ExtensionCommandContext) => {
     try {
+      initialize();
       await menu(ctx);
     } catch (error) {
       ctx.ui.notify(`LAB：${error instanceof Error ? error.message : String(error)}`, "error");
     }
   };
 
-  pi.on("session_start", (_event, ctx) => paintStatus(ctx));
+  pi.on("session_start", (_event, ctx) => {
+    paintStatus(ctx);
+    try {
+      initialize();
+    } catch (error) {
+      ctx.ui.notify(`LAB：${error instanceof Error ? error.message : String(error)}`, "error");
+    }
+  });
   pi.on("session_shutdown", (_event, ctx) => {
     if (ctx.hasUI) ctx.ui.setStatus("command:/lab", undefined);
   });

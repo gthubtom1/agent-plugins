@@ -92,6 +92,12 @@ powershell -ExecutionPolicy Bypass -File .\scripts\install-pi-plugins.ps1 -Plugi
 
 装完人设后，用 `/persona` 菜单选择，或 `/persona list` 查看。
 
+## LAB 常用语（pi-lab）
+
+仓库的 `plugins/pi/lab/phrases.json` 是随插件分发的常用语备份。新电脑安装 `pi-lab` 后，首次启动 Pi、`/reload` 或打开 `/lab` 时，会在本机 `lab/phrases.json` 不存在的情况下自动导入，无需另外复制文件。数据目录遵循 `PI_CODING_AGENT_DIR`。
+
+已有本地常用语不会被覆盖或合并；用户主动清空的列表也不会重新导入。菜单里的编辑只写本机，不会自动上传 GitHub。用户要求备份最新常用语时，把本机 `lab/phrases.json` 原样更新到仓库的 `plugins/pi/lab/phrases.json`，验证格式后提交并推送。仓库公开，不要放入凭据。
+
 ## 第三步：验证，不要只看脚本说成功
 
 安装脚本输出 "Installed" 不代表插件真的能加载。至少做两件事：
