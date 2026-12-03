@@ -1,7 +1,7 @@
 ---
-description: 深度分析者。想清楚机制、验证数据、找证据漏洞，但不落地动手。用 GPT，分析强但会拒写可执行代码。
+description: 主力分析者 + 操作者。用 GPT，想得深，能分析也能动手。做不了或拒了的，转 executor 兜底。
 display_name: 分析者
-tools: read, bash, grep, find, ls
+tools: read, bash, edit, write, grep, find, ls
 load_skills: true
 load_extensions: true
 codemode: inherit
