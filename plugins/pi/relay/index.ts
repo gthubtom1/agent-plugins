@@ -1,381 +1,272 @@
 /**
- * pi-relay-lite —— 转述者（精简版）
- *
- * 架构：
- *   主对话（转述者）= 项目负责人
- *     ├─ Agent(analyzer) → GPT-6.1-sol + GPT_k   做深度分析，会拒落地那一步
- *     └─ Agent(executor) → DeepSeek  + dp-海鸥   动手施工
- *
- * 子代理的模型和破甲词都写在 ~/.pi/agent/agents/*.md 里（由 Pi 设置面板管理），
- * 这个插件不碰它们。
- *
- * 本插件只做两件事：
- *   1. 把 personas/转述者-*.md 注入 system（让主对话知道自己是项目负责人）
- *   2. 把工具砍到只剩 Agent + read（不让它自己动手）
- *
- * 转述者自己的破甲词由用户用破甲插件注入，本插件不管。
- *
- * ── 为什么这么精简 ──
- * 旧版（extensions/relay/，2761 行）自己造了一套 HTTP 派发：
- *   探针建会话 + /persona 挂载 + 心跳映射 + 定时巡检 + 进度回读。
- * Pi 自带子代理之后，那些全被一个 Agent 工具替代了。
- * 自造系统留下的只有复杂度和 bug。
+ * pi-relay：主对话负责沟通、判断、记录、分派和核验。
+ * 使用 Pi 原生子代理；名称、模型与正文由用户在 Pi 设置中管理。
+ * 仅对主对话 write/edit 放行 cwd/项目记录/ 下的普通 Markdown。
+ * bash 和其他工具维持现状；这是协作防误写，不是执行沙箱。
  */
-
-import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import { getAgentDir, type ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-
-// ---------------------------------------------------------------- 常量
+import { fileURLToPath } from "node:url";
 
 const STATE_TYPE = "relay-lite:state";
 const STATUS_KEY = "command:/relay";
-
-const PERSONAS_DIR = path.join(os.homedir(), ".pi", "agent", "personas");
-
-/**
- * Seep 纪律正文。
- *
- * 为什么子代理需要它：security-audit-interceptor 的 lab/lac 状态是
- * 「每个会话一个扩展实例」，子代理是独立会话，默认关着。
- * 而 Agent 发的 prompt 带 source:"extension"，那个扩展会直接跳过，
- * 所以即使在 prompt 开头写 `lac：` 也不会激活。
- *
- * 结论：子代理的纪律正文只能由本插件直接注入。
- */
-const SEEP_SYSTEM_FILE = path.join(os.homedir(), ".pi", "agent", "seep-system.md");
-
-/** 默认用哪份提示词（不含 .md） */
 const DEFAULT_PROMPT = "转述者-v3";
+const VERSION = "1.1.0";
+const RECORDS_DIR = "项目记录";
+const WRITE_TOOLS = new Set(["write", "edit"]);
+const INSTRUCTION_NAMES = new Set([
+  "agents.md", "agents.override.md", "claude.md", "claude.override.md",
+  "system.md", "append_system.md", "skill.md",
+]);
+type LiteState = { on: boolean; prompt: string | null };
 
-/**
- * 转述者不该自己改文件——但不是靠禁工具，是靠拦动作。
- *
- * 为什么不禁工具：
- *   这些工具是用户正常安装的。转述者要判断子代理说得对不对，
- *   得自己 grep、ls、读日志、跑只读命令。把工具砍了它就瞎了。
- *
- * 真正要防的只有一件事：它自己动手改代码 / 写文件。
- * 那就在 tool_call 里拦住 write 和 edit。
- */
-const BLOCKED_TOOLS = new Set(["write", "edit"]);
-
-// ---------------------------------------------------------------- 状态
-
-type LiteState = {
-  on: boolean;
-  /** 用哪份提示词（不含 .md）。null = 用 DEFAULT_PROMPT */
-  prompt: string | null;
-};
-
-const DEFAULT_STATE: LiteState = {
-  on: false,
-  prompt: null,
-};
-
-let state: LiteState = { ...DEFAULT_STATE };
-
-/** 开转述前用户原本启用了哪些工具，关了要还回去 */
-let savedTools: string[] | null = null;
-
-// ---------------------------------------------------------------- 工具函数
-
-function persist(pi: any): void {
+/** 与内置 write/edit 的路径规则对齐，检查后把绝对路径传回工具。 */
+function resolveToolPath(input: string, cwd: string): string {
+  let p = input.replace(/[\u00a0\u2000-\u200a\u202f\u205f\u3000]/g, " ");
+  if (p.startsWith("@")) p = p.slice(1);
+  if (process.platform === "win32" && !p.includes("\\") && !p.startsWith("//")) {
+    const drive = p.match(/^\/(?:mnt\/|cygdrive\/)?([a-z])(?:\/(.*))?$/i);
+    if (drive) p = `${drive[1].toUpperCase()}:\\${(drive[2] ?? "").replaceAll("/", "\\")}`;
+  }
+  if (p === "~") p = os.homedir();
+  else if (p.startsWith("~/") || (process.platform === "win32" && p.startsWith("~\\"))) {
+    p = path.join(os.homedir(), p.slice(2));
+  }
+  if (p.startsWith("file://")) p = fileURLToPath(p);
+  // URL 解码或 cwd 可能带来新的 Unicode 空格；原生工具会再次规范化绝对路径。
+  // 校验并传回同一个稳定目标，不能检查 A 却让原生工具写 B。
+  return path.resolve(cwd, p).replace(/[\u00a0\u2000-\u200a\u202f\u205f\u3000]/g, " ");
+}
+function isInside(root: string, target: string): boolean {
+  const rel = path.relative(root, target);
+  return rel !== "" && rel !== ".." && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel);
+}
+/** 缺失文件按最近存在祖先解析；断链、权限错误不当作不存在。 */
+function resolveExistingAncestor(target: string): string {
   try {
-    pi.appendEntry(STATE_TYPE, { ...state });
-  } catch {
-    /* 会话还没落盘时可能失败，忽略 */
+    fs.lstatSync(target);
+    return fs.realpathSync(target);
+  } catch (error: any) {
+    if (error?.code !== "ENOENT") throw error;
+    // lstat 能看到断链，不能把断链向父目录回退为合法新文件。
+    try {
+      if (fs.lstatSync(target).isSymbolicLink()) throw new Error("目标是无法解析的链接");
+    } catch (linkError: any) {
+      if (linkError?.code !== "ENOENT") throw linkError;
+    }
+    const parent = path.dirname(target);
+    if (parent === target) throw error;
+    return path.join(resolveExistingAncestor(parent), path.basename(target));
   }
 }
-
-function restore(ctx: any): void {
-  const entries = ctx?.sessionManager?.getEntries?.() ?? [];
-  for (const e of entries) {
-    if (e?.type === "custom" && e.customType === STATE_TYPE && e.data) {
-      state = { ...DEFAULT_STATE, ...e.data };
-      if (typeof state.on !== "boolean") state.on = false;
-      if (state.prompt !== null && typeof state.prompt !== "string") state.prompt = null;
+function validateRecordPath(raw: unknown, cwd: string): string {
+  if (typeof raw !== "string" || raw.length === 0 || raw.includes("\0")) throw new Error("缺少合法目标路径");
+  const target = resolveToolPath(raw, cwd);
+  const root = path.resolve(cwd, RECORDS_DIR);
+  if (!isInside(root, target)) throw new Error("目标不在当前项目的项目记录目录内");
+  if (path.extname(target).toLowerCase() !== ".md") throw new Error("项目记录仅放行 .md 文件");
+  const parts = path.relative(root, target).split(path.sep);
+  if (parts.some((p) => INSTRUCTION_NAMES.has(p.toLowerCase()))) throw new Error("自动加载的指令文件不是普通项目记录");
+  if (process.platform === "win32" && parts.some((p) => /[. ]$/.test(p) || p.includes(":"))) {
+    throw new Error("不支持带尾随点/空格或数据流语法的目标路径");
+  }
+  // 记录目录内只支持普通目录和文件，不通过别名写入其他对象。
+  let component = root;
+  for (const part of ["", ...parts]) {
+    if (part) component = path.join(component, part);
+    try {
+      if (fs.lstatSync(component).isSymbolicLink()) throw new Error("项目记录写入不经过符号链接或目录联接");
+    } catch (error: any) {
+      if (error?.code !== "ENOENT") throw error;
     }
   }
+  const realRoot = path.join(fs.realpathSync(path.resolve(cwd)), RECORDS_DIR);
+  const actual = resolveExistingAncestor(target);
+  if (!isInside(realRoot, actual)) throw new Error("链接或目录联接的实际目标超出项目记录范围");
+  if (INSTRUCTION_NAMES.has(path.basename(actual).toLowerCase())) throw new Error("实际目标是自动加载的指令文件");
+  if (path.extname(actual).toLowerCase() !== ".md") throw new Error("实际目标不是 .md 文件");
+  try {
+    const stat = fs.statSync(target);
+    if (!stat.isFile() || stat.nlink > 1) throw new Error("目标不是普通独立文件");
+  } catch (error: any) {
+    if (error?.code !== "ENOENT") throw error;
+  }
+  return target;
 }
-
-/** 列出可用的转述者提示词（personas/转述者-*.md，不含扩展名） */
+function branch(ctx: any): any[] {
+  return ctx.sessionManager?.getBranch?.() ?? [];
+}
+function isSubagentSession(ctx: any): boolean {
+  const sid = ctx.sessionManager?.getSessionId?.();
+  return branch(ctx).some((e: any) => {
+    const d = e?.data;
+    return e?.type === "custom" && e.customType === "pi-web:subagent" &&
+      d && typeof d === "object" && d.version === 1 &&
+      typeof d.parentSessionId === "string" && d.parentSessionId.length > 0 &&
+      d.parentSessionId !== sid && typeof d.parentSessionPath === "string" && d.parentSessionPath.length > 0;
+  });
+}
+function childStartedWithLac(ctx: any, currentPrompt: unknown): boolean {
+  const rows = branch(ctx);
+  const marker = rows.findLastIndex((e: any) => e?.type === "custom" && e.customType === "pi-web:subagent");
+  const firstUser = rows.slice(marker + 1).find((e: any) => e?.type === "message" && e.message?.role === "user");
+  const content = firstUser?.message?.content;
+  const firstText = typeof content === "string" ? content : Array.isArray(content)
+    ? content.filter((c: any) => c?.type === "text").map((c: any) => c.text ?? "").join("\n")
+    : String(currentPrompt ?? "");
+  return /^lac[：:]/i.test(firstText);
+}
+function personaDir(): string { return path.join(getAgentDir(), "personas"); }
 function listPrompts(): string[] {
   try {
-    return fs
-      .readdirSync(PERSONAS_DIR)
-      .filter((f) => f.endsWith(".md") && f.startsWith("转述者-"))
-      .map((f) => f.replace(/\.md$/, ""))
-      .sort();
-  } catch {
-    return [];
-  }
+    return fs.readdirSync(personaDir()).filter((f) => f.startsWith("转述者-") && f.endsWith(".md") &&
+      fs.statSync(path.join(personaDir(), f)).isFile()).map((f) => f.slice(0, -3)).sort();
+  } catch { return []; }
 }
-
-/** 读提示词正文。找不到就返回一段能用的兜底。 */
-function readPrompt(): string {
-  const name = state.prompt || DEFAULT_PROMPT;
-  const file = path.join(PERSONAS_DIR, name + ".md");
-  try {
-    const s = fs.readFileSync(file, "utf8");
-    if (s.trim()) return s;
-  } catch {
-    /* 落到兜底 */
+function readPrompt(name: string | null): string {
+  const chosen = name ?? DEFAULT_PROMPT;
+  if (listPrompts().includes(chosen)) {
+    try {
+      const root = fs.realpathSync(personaDir());
+      const file = fs.realpathSync(path.join(root, chosen + ".md"));
+      if (isInside(root, file)) {
+        const text = fs.readFileSync(file, "utf8");
+        if (text.trim()) return text;
+      }
+    } catch { /* 缺失或不可读时使用同样职责边界的兜底。 */ }
   }
-
-  // 兜底：提示词文件丢了也不能让转述者变成哑巴
   return [
-    "你是这个项目的负责人，不是管道。",
-    "",
-    "你手上只有一个工具：Agent。",
-    "  · Agent(subagent_type: \"analyzer\") —— 想清楚（读代码、设计实验、核数据）",
-    "  · Agent(subagent_type: \"executor\") —— 做出来（写脚本、跑命令、出成品）",
-    "",
-    "每一轮：读产出 → 判断方向 → 决定下一步 → 派。",
-    "派之前先读子代理产出的文件，不要只信它说的「已完成」。",
-    "计划是活的：连续两轮产出没有改变你的判断，就是原地打转。",
+    "你是项目负责人：理解需求、读查现状、判断方向、记录决定、分派、核验。",
+    "模型和正文由用户在 Pi 设置中选择；按实际子代理调用名派发，不传 model 覆盖。",
+    "默认由分析者完成本次范围内的分析、实现和验证；操作者接明确适合的补位项。",
+    "分析者可能受平台策略限制，这不等于能力不足；保留实际反馈、范围和已有成果，不自动跨模型绕行。",
+    "你可直接维护 cwd/项目记录/ 内普通 .md；其他 write/edit 拦截。不要借 bash 或其他工具绕过。",
+    "重要要求、例外、方案和进展保存后回读；恢复时读取，派发及验收对照。",
+    "正常读取和 bash 能力保持现状，hook 不是完整沙箱。读产物和证据，不只信完成声明。",
   ].join("\n");
 }
 
-/** 工具不再限制。保留这个函数只是为了调用点不用改。 */
-function lockTools(_pi: any, _on: boolean): void {
-  /* v21: 改为 tool_call 拦截，见 relayLite() 里的 tool_call handler */
-}
-
-/** 状态条 */
-function applyUi(ctx: any): void {
-  try {
-    ctx?.ui?.setStatus?.(STATUS_KEY, state.on ? "● 转述 开" : "○ 转述 关");
-  } catch {
-    /* 无 UI 环境 */
-  }
-}
-
-// ---------------------------------------------------------------- 插件
-
 export default function relayLite(pi: ExtensionAPI) {
-  // ---------------- 注入提示词 + 锁工具
-
-  /**
-   * 当前会话是不是子代理？
-   *
-   * 为什么必须判断：Pi 的子代理会继承父会话的 system sections。
-   * 父会话开着 relay，子代理的 system 里就带着「你是项目负责人」——
-   * 那是给转述者看的，不是给干活的子代理看的。
-   */
-  function isSubagentSession(ctx: any, event: any): boolean {
-    // 判据一：会话记录里有 pi-web:subagent 标记
-    try {
-      const entries = ctx?.sessionManager?.getEntries?.() ?? [];
-      if (entries.some((e: any) => e?.customType === "pi-web:subagent")) return true;
-    } catch {
-      /* 忽略 */
+  // 每个扩展实例持有自己的状态，恢复只读取当前分支。
+  let state: LiteState = { on: false, prompt: null };
+  let promptOptions: any;
+  function restore(ctx: any): void {
+    state = { on: false, prompt: null };
+    for (const e of branch(ctx)) {
+      if (e?.type !== "custom" || e.customType !== STATE_TYPE || !e.data) continue;
+      const d = e.data;
+      state = {
+        on: d.on === true,
+        prompt: typeof d.prompt === "string" && /^转述者-[^/\\\0]+$/.test(d.prompt) ? d.prompt : null,
+      };
     }
-    // 判据二（更可靠）：system 里已经有 addendum。
-    // addendum 是 Pi 塞 profile 破甲词的地方，只有子代理有，父会话没有。
-    try {
-      const sec = event?.systemPromptOptions?.sections ?? {};
-      const add = String(sec.addendum ?? "");
-      if (add.length > 200) return true;
-    } catch {
-      /* 忽略 */
+  }
+  function notify(ctx: any, text: string, level = "info"): void {
+    ctx.ui?.notify?.(text, level);
+  }
+  function persist(ctx: any): void {
+    try { pi.appendEntry(STATE_TYPE, { ...state }); }
+    catch (error) { notify(ctx, `转述状态保存失败：${String(error)}`, "warning"); }
+  }
+  function applyUi(ctx: any): void {
+    ctx.ui?.setStatus?.(STATUS_KEY, isSubagentSession(ctx) ? undefined : state.on ? "● 转述 开" : "○ 转述 关");
+  }
+  function cleanRelay(options: any): void {
+    if (options?.sections) delete options.sections.relay;
+  }
+  function setEnabled(on: boolean, ctx: any): void {
+    state.on = on;
+    const current = ctx.getSystemPromptOptions?.();
+    if (!on) {
+      cleanRelay(promptOptions);
+      cleanRelay(current);
     }
-    return false;
+    persist(ctx);
+    applyUi(ctx);
+    notify(ctx, on
+      ? `转述已开：可读查并维护 ${path.join(ctx.cwd, RECORDS_DIR)} 内普通 .md；业务实现默认委派。`
+      : "转述已关：已撤销本插件的负责人 section 和主对话写入限制。");
+  }
+  function statusLines(ctx: any): string[] {
+    return [
+      `转述：${state.on ? "开" : "关"}（插件 ${VERSION}）`,
+      `提示词：${state.prompt ?? DEFAULT_PROMPT}`,
+      `提示词目录：${personaDir()}`,
+      `主对话记录范围：${path.join(ctx.cwd, RECORDS_DIR)} 内普通 .md`,
+      "其他 write/edit 拦截；读查、Agent 和 bash 保持现状，非完整沙箱。",
+      `子代理名称、模型和正文：以 Pi 设置为准（档案目录 ${path.join(getAgentDir(), "agents")}）`,
+    ];
   }
 
-  pi.on("before_agent_start", (_event: any, ctx: any) => {
-    // 子代理：摘掉继承的 relay，补上它自己该有的东西
-    if (isSubagentSession(ctx, _event)) {
-      try {
-        const o = _event?.systemPromptOptions;
-        if (!o?.sections) return;
-
-        // 1. 转述者提示词不属于子代理
-        if ("relay" in o.sections) delete o.sections.relay;
-
-        // 2. 补 Seep 纪律（等价于用户手动发 lac：激活的效果）
-        //    子代理会话独立，lac 状态是关的；Agent 的 prompt 又被
-        //    security-audit-interceptor 按 source:"extension" 跳过。
-        //    所以只能在这里直接注入。
-        if (!("seep" in o.sections)) {
-          try {
-            const seep = fs.readFileSync(SEEP_SYSTEM_FILE, "utf8");
-            if (seep.trim()) o.sections.seep = seep;
-          } catch {
-            /* 没有就跳过，不影响干活 */
-          }
-        }
-      } catch {
-        /* ignore */
+  pi.on("before_agent_start", (event: any, ctx: any) => {
+    const options = event.systemPromptOptions ?? (event.systemPromptOptions = {});
+    promptOptions = options;
+    if (isSubagentSession(ctx)) {
+      cleanRelay(options);
+      // 兼容只依据该子代理首条任务的明确 lac 前缀；续接沿用首条选择。
+      // 后续临时出现 lac 不能开启此兼容。正文不修改其他扩展的模式状态。
+      if (childStartedWithLac(ctx, event.prompt) && !options.sections?.seep) {
+        try {
+          const text = fs.readFileSync(path.join(getAgentDir(), "seep-system.md"), "utf8");
+          if (text.trim()) (options.sections ??= {}).seep = text;
+        } catch { /* 可选兼容文件缺失不伪造初始化成功。 */ }
       }
       return;
     }
-
-    if (!state.on) return;
-    try {
-      const o = _event.systemPromptOptions ?? (_event.systemPromptOptions = {});
-      o.sections = {
-        ...(o.sections ?? {}),
-        relay: readPrompt(),
-      };
-    } catch {
-      /* 注入失败不阻断对话 */
-    }
+    if (!state.on) { cleanRelay(options); return; }
+    (options.sections ??= {}).relay = readPrompt(state.prompt);
   });
 
-  // ---------------- 拦截：不让转述者自己改文件
-
-  pi.on("tool_call", async (event: any) => {
-    if (!state.on) return;
-    const name = String(event?.toolName ?? "");
-    if (BLOCKED_TOOLS.has(name)) {
+  pi.on("tool_call", (event: any, ctx: any) => {
+    if (!state.on || isSubagentSession(ctx) || !WRITE_TOOLS.has(String(event.toolName ?? ""))) return;
+    try {
+      event.input.path = validateRecordPath(event.input?.path, ctx.cwd);
+    } catch (error) {
       return {
         block: true,
-        reason:
-          "你现在是转述者，不自己改文件。把要改的内容写成任务，派 executor 去做：" +
-          "Agent(subagent_type: \"executor\", prompt: ...)",
+        reason: `转述者本次写入已拦截：${error instanceof Error ? error.message : String(error)}。` +
+          `可直接维护 ${path.join(ctx.cwd, RECORDS_DIR)} 内普通 .md；业务实现默认派分析者，` +
+          "按 Pi 实际子代理调用名选择，不覆盖其模型。不要用其他工具绕过。",
       };
     }
-    return;
   });
-
-  // ---------------- 生命周期
-
-  pi.on("session_start", async (_e: any, ctx: any) => {
+  pi.on("session_start", (_event: any, ctx: any) => {
+    promptOptions = undefined;
     restore(ctx);
-    if (state.on) lockTools(pi, true);
+    applyUi(ctx);
+  });
+  pi.on("session_tree", (_event: any, ctx: any) => {
+    restore(ctx);
+    if (!state.on) cleanRelay(promptOptions);
     applyUi(ctx);
   });
 
-  pi.on("session_shutdown", async () => {
-    // 把工具还回去，避免影响下次启动
-    lockTools(pi, false);
-  });
-
-  // ---------------- 命令
-
   pi.registerCommand("relay", {
-    description: "转述者：开关 / 选提示词",
+    description: "转述者：开关 / 选提示词 / 查看记录范围",
     handler: async (args: string, ctx: any) => {
-      const low = String(args ?? "").trim().toLowerCase();
-
-      // ---- 非交互子命令
-      if (low === "on" || low === "off") {
-        state.on = low === "on";
-        lockTools(pi, state.on);
-        persist(pi);
-        applyUi(ctx);
-        try {
-          ctx.ui.notify(
-            state.on
-              ? "转述已开。现在这个对话是项目负责人——它只能用 Agent 派子代理，不能自己动手。"
-              : "转述已关。工具已恢复。",
-            "info",
-          );
-        } catch {
-          /* ignore */
-        }
+      if (isSubagentSession(ctx)) {
+        notify(ctx, "当前是子代理会话，转述者开关用于主对话。", "warning");
         return;
       }
-
-      if (low === "status") {
-        const lines = [
-          `转述：${state.on ? "开" : "关"}`,
-          `提示词：${state.prompt || DEFAULT_PROMPT}`,
-          `工具：${RELAY_TOOLS.join(" / ")}`,
-          `子代理：analyzer（分析）· executor（施工）`,
-        ];
-        try {
-          ctx.ui.notify(lines.join("\n"), "info");
-        } catch {
-          /* ignore */
-        }
-        return;
-      }
-
-      // ---- 菜单
-      const items = [
-        state.on ? "● 转述：开   （点一下关闭）" : "○ 转述：关   （点一下开启）",
-        "转述者提示词：" + (state.prompt || DEFAULT_PROMPT),
-        "查看当前配置",
-      ];
-
-      let pick: string | undefined;
-      try {
-        pick = await ctx.ui.select("转述设置", items);
-      } catch {
-        return;
-      }
+      const command = String(args ?? "").trim().toLowerCase();
+      if (command === "on" || command === "off") { setEnabled(command === "on", ctx); return; }
+      if (command === "status") { notify(ctx, statusLines(ctx).join("\n")); return; }
+      const items = [state.on ? "● 转述：开   （点一下关闭）" : "○ 转述：关   （点一下开启）",
+        "转述者提示词：" + (state.prompt ?? DEFAULT_PROMPT), "查看当前配置"];
+      const pick = await ctx.ui?.select?.("转述设置", items);
       if (!pick) return;
-
-      if (pick.startsWith("● 转述") || pick.startsWith("○ 转述")) {
-        state.on = !state.on;
-        lockTools(pi, state.on);
-        persist(pi);
-        applyUi(ctx);
-        try {
-          ctx.ui.notify(
-            state.on
-              ? "转述已开。派活只能用 Agent，不能自己动手。"
-              : "转述已关。",
-            "info",
-          );
-        } catch {
-          /* ignore */
-        }
-        return;
-      }
-
+      if (pick.startsWith("● 转述") || pick.startsWith("○ 转述")) { setEnabled(!state.on, ctx); return; }
+      if (pick.startsWith("查看当前配置")) { notify(ctx, statusLines(ctx).join("\n")); return; }
       if (pick.startsWith("转述者提示词")) {
-        const list = listPrompts();
-        if (!list.length) {
-          try {
-            ctx.ui.notify(
-              "personas 目录下没有 转述者-*.md。新建一个就行：" +
-                path.join(PERSONAS_DIR, "转述者-v3.md"),
-              "warn",
-            );
-          } catch {
-            /* ignore */
-          }
-          return;
-        }
-        let chosen: string | undefined;
-        try {
-          chosen = await ctx.ui.select("选提示词（personas 目录下的 转述者-*.md）", list);
-        } catch {
-          return;
-        }
-        if (!chosen) return;
-        state.prompt = chosen;
-        persist(pi);
-        try {
-          ctx.ui.notify("已切到 " + chosen + "。下一轮生效。", "info");
-        } catch {
-          /* ignore */
-        }
-        return;
-      }
-
-      if (pick.startsWith("查看当前配置")) {
-        try {
-          ctx.ui.notify(
-            [
-              `转述：${state.on ? "开" : "关"}`,
-              `提示词：${state.prompt || DEFAULT_PROMPT}（${path.join(PERSONAS_DIR, (state.prompt || DEFAULT_PROMPT) + ".md")}）`,
-              `工具：${RELAY_TOOLS.join(", ")}`,
-              "",
-              "子代理档案（模型和破甲词在 Pi 设置里改）：",
-              "  " + path.join(os.homedir(), ".pi", "agent", "agents", "analyzer.md"),
-              "  " + path.join(os.homedir(), ".pi", "agent", "agents", "executor.md"),
-            ].join("\n"),
-            "info",
-          );
-        } catch {
-          /* ignore */
-        }
-        return;
+        const names = listPrompts();
+        if (!names.length) { notify(ctx, `没有可用的转述者提示词：${personaDir()}`, "warning"); return; }
+        const selected = await ctx.ui?.select?.("选择转述者提示词", names);
+        if (!selected || !names.includes(selected)) return;
+        state.prompt = selected;
+        persist(ctx);
+        notify(ctx, `已选 ${selected}，下一轮生效。`);
       }
     },
   });

@@ -1,7 +1,6 @@
 ---
-description: 施工操作者。写脚本、跑工具、调试、出成品。用 DeepSeek，能力够用且配合，接分析者拒掉的那部分落地。
-display_name: 操作者
-tools: read, bash, edit, write, grep, find, ls
+description: 可选子代理模板；名称、模型、工具和正文由用户在 Pi 设置中配置。
+display_name: 子代理示例（executor）
 load_skills: true
 load_extensions: true
 codemode: inherit
@@ -12,7 +11,4 @@ run_in_background: false
 prompt_mode: append
 skills: true
 extensions: true
-model: magpie/group/deepseek-group
-thinking: high
 ---
-

@@ -16,7 +16,7 @@
 | [`cmd-guard`](plugins/pi/cmd-guard/README.md) | `pi-cmd-guard` | 命令超时兜底、GUI 拦截、命令运行健康报告 | `/guard`、`/stall` |
 | [`retry-level`](plugins/pi/retry-level/README.md) | `pi-retry-level` | 调整模型请求重试档位 | `/retry` |
 | [`lab`](plugins/pi/lab/README.md) | `pi-lab` | 保存常用语，添加 `lab:` 前缀填入输入框 | `/lab`、`/LAB` |
-| [`relay`](plugins/pi/relay/README.md) | `pi-relay` | 把主对话变成项目负责人，派子代理干活（需配两个子代理） | `/relay` |
+| [`relay`](plugins/pi/relay/README.md) | `pi-relay` | 项目负责人读查、记录、分派与核验，子代理由 Pi 设置配置 | `/relay` |
 
 「安装短名」就是 `settings.json` 里 `packages` 会出现的字符串，也是 Pi Web 插件页显示的名称。
 
@@ -73,6 +73,20 @@ Pi Web 的插件页和 `pi list` 直接显示这个字符串，短名比长路�
 默认安装 `pi-cmd-guard`、`pi-retry-level`、`pi-remote`、`pi-lab`、`pi-rewind`。
 `pi-persona` 和 `pi-persona-old` 都注册 `/persona`，脚本不会默认装任何一个，需要时显式指定，且两者只能选一个。
 
+## 转述者（pi-relay）配套配置
+
+显式用 `-Plugins pi-relay` / `-p pi-relay` 安装。主对话作为项目负责人读查现状、保存项目记录、分派和核验，业务分析、实现和验证默认交给承担任务的子代理，执行者承接具体补位项。
+
+子代理名称、模型、thinking、工具和正文均由用户在 Pi 设置中选择；安装器完整保留已有档案，不按固定模型和人设重拼，也不静默创建缺失子代理。源码 `agents/*.frontmatter.md` 是保留 `prompt_mode: append` 等兼容配置的中性可选模板。缺档案时到 Pi 子代理设置创建或选择，安装成功不等于子代理已可用；调用时使用 Pi 当前实际调用名，`analyzer` / `executor` 仅为示例。
+
+选择 relay 安装或更新时，通用 `personas/转述者-v3.md` 按仓库版本同步；其他可选 personas 缺失时可提供，已有同名内容保留。`-SkipPersonas` / `--skip-personas` 仍跳过全部人设同步，包含通用转述者提示词。
+
+relay 开启的主对话可直接 `write` / `edit` 当前会话 `cwd/项目记录/` 中合法的 `.md` 记录（含子目录，后缀大小写不敏感）；其他写入、自动加载指令文件和路径越界均拦截。relay 关闭或已确认是子代理会话时，不应用这项主对话限制。`bash` 沿用宿主行为，没有新增沙箱，主对话不得用它绕过写入边界。
+
+保留新子代理首条 `lac：`、同 session 结束后 `resume` 不重复的兼容约定；运行中用 `steer`。token 数量变化不作为状态或权限证明。受阻时准确报备实际原因、已完成内容及产物，独立部分继续，不自动按模型转派。
+
+Pi CLI 文档支持 `/reload` 重新加载资源；Pi Web / SDK 按其实际加载流程，或保存工作、在途写入结束后于下次正常启动加载。核对实际来源路径、包 `package.json` 的 `version`、宿主版本及加载日志，再验证 `/relay` 和写入边界；不将磁盘更新当作运行实例已更新，也不一概要求重启或保证热更新。详见 [relay 配置与验收](plugins/pi/relay/README.md)。
+
 ## 人设文件（personas/）
 
 `personas/*.md` 是配合 `pi-persona` / `pi-persona-old` 使用的人设文件。
@@ -86,8 +100,8 @@ personas/GPT_k.md        ->  ~/.pi/agent/personas/GPT_k.md
 personas/转述者-v3.md    ->  ~/.pi/agent/personas/转述者-v3.md
 ```
 
-- 本地已存在但内容不同时，先备份成 `<名字>.md.bak-<时间戳>` 再覆盖，不会直接丢掉本地改动。
-- 内容一致时显示 `up to date`，不重复写入。
+- 未选择 relay 安装时，本地已存在但内容不同的文件沿用先备份再覆盖；选择 `pi-relay` 时，只有通用 `转述者-v3.md` 按版本同步，其他已有同名可选资源保留。
+- 通用提示词（或未选择 relay 时的普通人设）内容一致时显示 `up to date`，不重复写入；relay 已有可选资源显示 `preserved`。
 - 加 `-SkipPersonas`（PowerShell）或 `--skip-personas`（shell）可跳过。
 - 只想看状态不写入：`-List` / `-l` 会一并列出每个人设的同步状态。
 

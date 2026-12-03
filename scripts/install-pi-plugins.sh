@@ -123,24 +123,7 @@ command -v pi >/dev/null 2>&1 || { echo 'pi command not found. Install Pi Coding
 
 mkdir -p "$AGENT_DIR"
 
-# 清掉指向同一插件目录的长路径旧条目，避免同一插件被加载两次。
-for entry in $(installed_sources || true); do
-    case "$entry" in
-        npm:*|git:*|github:*|https:*|http:*|ssh:*|builtin:*) ;;
-        */*|*\\*)
-            resolved="$entry"
-            case "$entry" in /*) ;; *) resolved="$AGENT_DIR/$entry" ;; esac
-            for name in $PLUGINS; do
-                target="$PI_SOURCE/$(dir_for "$name")"
-                if [ "$(cd "$(dirname "$resolved")" 2>/dev/null && pwd -P)/$(basename "$resolved")" = "$target" ]; then
-                    pi remove "$entry" >/dev/null 2>&1 || true
-                    echo "Remove long-path entry: $entry"
-                fi
-            done
-            ;;
-    esac
-done
-
+READY_PLUGINS=""
 for name in $PLUGINS; do
     target="$PI_SOURCE/$(dir_for "$name")"
     link="$AGENT_DIR/$name"
@@ -149,7 +132,7 @@ for name in $PLUGINS; do
         continue
     fi
     if [ -L "$link" ]; then
-        current="$(cd "$(dirname "$link")" && pwd -P)/$(basename "$(readlink "$link")")"
+        current="$(cd "$link" 2>/dev/null && pwd -P || true)"
         if [ "$current" != "$target" ]; then
             rm -f "$link"
             ln -s "$target" "$link"
@@ -164,6 +147,25 @@ for name in $PLUGINS; do
         ln -s "$target" "$link"
         echo "Create link: $name -> $target"
     fi
+    READY_PLUGINS="$READY_PLUGINS $name"
+done
+
+# 清掉指向同一插件目录的长路径旧条目，避免同一插件被加载两次。
+for entry in $(installed_sources || true); do
+    case "$entry" in
+        npm:*|git:*|github:*|https:*|http:*|ssh:*|builtin:*) ;;
+        */*|*\\*)
+            resolved="$entry"
+            case "$entry" in /*) ;; *) resolved="$AGENT_DIR/$entry" ;; esac
+            for name in $READY_PLUGINS; do
+                target="$PI_SOURCE/$(dir_for "$name")"
+                if [ "$(cd "$(dirname "$resolved")" 2>/dev/null && pwd -P)/$(basename "$resolved")" = "$target" ]; then
+                    pi remove "$entry" >/dev/null 2>&1 || true
+                    echo "Remove long-path entry: $entry"
+                fi
+            done
+            ;;
+    esac
 done
 
 # Bash 交互与登录 shell 都需设置；登录配置遵循 Bash 的实际读取优先级。
@@ -188,7 +190,7 @@ configure_remote_hostname() {
     echo "Configured PI_WEB_HOSTNAME=0.0.0.0 for future Bash and Zsh sessions."
 }
 
-for name in $PLUGINS; do
+for name in $READY_PLUGINS; do
     [ -e "$AGENT_DIR/$name" ] || continue
     # 传绝对路径，让 Pi 规范成相对 agentDir 的短名后写入 settings.json
     if ! pi install "$AGENT_DIR/$name"; then
@@ -201,7 +203,18 @@ for name in $PLUGINS; do
     echo "Installed: $name"
 done
 
+INSTALL_RELAY=0
+case " $PLUGINS " in
+    *" pi-relay "*)
+        case " $READY_PLUGINS " in
+            *" pi-relay "*) INSTALL_RELAY=1 ;;
+            *) echo 'Relay source/link was not verified; resolve the conflict before syncing the relay prompt.' >&2; exit 1 ;;
+        esac
+        ;;
+esac
+
 # 人设同步：<agentDir>/personas/<name>.md，文件名就是人设名。
+# relay 仅按版本更新通用提示词；其他已有同名资源保留，不替用户选择人设。
 if [ "$SKIP_PERSONAS" != "1" ] && [ -d "$PERSONA_SOURCE" ]; then
     shopt -s nullglob
     persona_files=("$PERSONA_SOURCE"/*.md)
@@ -213,6 +226,10 @@ if [ "$SKIP_PERSONAS" != "1" ] && [ -d "$PERSONA_SOURCE" ]; then
             base="$(basename "$f")"
             dest="$AGENT_DIR/personas/$base"
             if [ -f "$dest" ]; then
+                if [ "$INSTALL_RELAY" = "1" ] && [ "$base" != "转述者-v3.md" ]; then
+                    echo "Optional persona preserved: $base"
+                    continue
+                fi
                 if cmp -s "$f" "$dest"; then
                     echo "Persona up to date: $base"
                     continue
@@ -227,36 +244,24 @@ if [ "$SKIP_PERSONAS" != "1" ] && [ -d "$PERSONA_SOURCE" ]; then
     fi
 fi
 
-# 子代理拼装（pi-relay 专用）：
-#   <agentDir>/agents/<name>.md = agents/<name>.frontmatter.md + 对应破甲词
-case " $PLUGINS " in
-  *" pi-relay "*)
-    relay_agents="$PI_SOURCE/relay/agents"
-    if [ -d "$relay_agents" ]; then
-      mkdir -p "$AGENT_DIR/agents"
-      stamp="$(date +%Y%m%d-%H%M%S)"
-      for pair in "analyzer:GPT_k.md" "executor:dp-海鸥.md"; do
-        name="${pair%%:*}"
-        persona="${pair#*:}"
-        fm="$relay_agents/$name.frontmatter.md"
-        pk="$AGENT_DIR/personas/$persona"
-        dest="$AGENT_DIR/agents/$name.md"
-        if [ ! -f "$fm" ]; then echo "WARN: missing $fm" >&2; continue; fi
-        if [ ! -f "$pk" ]; then echo "WARN: missing $pk (run without --skip-personas)" >&2; continue; fi
-        if [ -f "$dest" ]; then
-          cp "$dest" "$dest.bak-$stamp"
-          echo "Backed up existing agent: $name.md"
-        fi
-        # frontmatter 文件本身以 "---" + 空行结尾，直接接破甲词
-        cat "$fm" > "$dest"
-        cat "$pk" >> "$dest"
-        echo "Sub-agent installed: $name.md (frontmatter + $persona)"
-      done
+# relay 不创建或重拼子代理档案；模型、名称、正文、thinking 和工具由 Pi 设置管理。
+if [ "$INSTALL_RELAY" = "1" ]; then
+    echo "Sub-agent profiles left unchanged: $AGENT_DIR/agents"
+    echo 'WARN: Sub-agent availability is not validated. Create/select the required sub-agents in Pi settings before using relay; use their actual call names (analyzer/executor are examples).' >&2
+    echo "Optional neutral templates (not installed): $PI_SOURCE/relay/agents"
+    if [ "$SKIP_PERSONAS" = "1" ]; then
+        echo 'Persona sync skipped, including the relay prompt (--skip-personas).'
+    elif [ ! -f "$PERSONA_SOURCE/转述者-v3.md" ]; then
+        echo 'WARN: Relay prompt source is missing: personas/转述者-v3.md. Restore it before syncing the relay prompt.' >&2
     fi
-    ;;
-esac
+fi
 
 echo
-echo "Done. Reopen the Pi session, or run /reload in an existing one."
+if [ "$INSTALL_RELAY" = "1" ]; then
+    echo 'Done. Pi CLI: /reload reloads resources. Pi Web/SDK: use the host loading flow; verify the loaded path/version and /relay. Files on disk alone do not prove activation.'
+    echo "Relay package path: $AGENT_DIR/pi-relay (version: package.json); prompt: $AGENT_DIR/personas/转述者-v3.md"
+else
+    echo "Done. Reopen the Pi session, or run /reload in an existing one."
+fi
 echo "Configured packages:"
 installed_sources | sed 's/^/  /'

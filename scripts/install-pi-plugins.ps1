@@ -22,10 +22,11 @@
 
 .PARAMETER Personas
     从仓库的 personas/ 目录把人设文件复制到 <agentDir>/personas/。
-    人设文件名就是人设名，已存在且内容不同的文件会先备份再覆盖。
+    人设文件名就是人设名。选择 pi-relay 时，同步通用转述者提示词版本，
+    其他已有同名可选人设保留；未选择 relay 时沿用原有备份覆盖行为。
 
 .PARAMETER SkipPersonas
-    跳过人设同步。默认只要仓库里有 personas/*.md 就会同步。
+    跳过全部人设同步，包含 pi-relay 的通用转述者提示词。默认只要仓库里有 personas/*.md 就会同步。
 
 .PARAMETER AgentDir
     Pi 的 agent 目录，默认 ~/.pi/agent。DSH 或其他宿主请显式指定。
@@ -88,7 +89,7 @@ $defaultPlugins = @(
     'pi-lab',
     'pi-rewind'
 )
-# pi-relay 不在默认列表：它需要配套两个子代理，显式 -Plugins pi-relay 装。
+# pi-relay 不在默认列表：子代理需在 Pi 设置中自行配置，显式 -Plugins pi-relay 装。
 
 $nameToDir = @{}
 foreach ($k in $catalog.Keys) { $nameToDir[$catalog[$k]] = $k }
@@ -190,22 +191,6 @@ if (-not (Test-Path $AgentDir)) {
     New-Item -ItemType Directory -Path $AgentDir -Force | Out-Null
 }
 
-# 先清掉指向同一插件目录的长路径旧条目，避免同一插件被加载两次。
-$toRemove = @()
-foreach ($entry in $installed) {
-    # Registry/git sources can contain slashes but are not filesystem paths.
-    if ($entry -match '^(npm|git|github|https?|ssh|builtin):') { continue }
-    if ($entry -match '\\' -or $entry -match '/') {
-        $resolved = if ([System.IO.Path]::IsPathRooted($entry)) { $entry } else { Join-Path $AgentDir $entry }
-        foreach ($name in $Plugins) {
-            $target = Join-Path $piSource $nameToDir[$name]
-            if ([System.IO.Path]::GetFullPath($resolved).TrimEnd('\') -ieq $target.TrimEnd('\')) {
-                $toRemove += $entry
-            }
-        }
-    }
-}
-
 $pi = Get-Command pi -ErrorAction SilentlyContinue
 if (-not $pi) {
     throw 'pi command not found. Install Pi Coding Agent and make sure it is on PATH.'
@@ -217,6 +202,7 @@ if (-not $pi) {
 $previousAgentDir = $env:PI_CODING_AGENT_DIR
 $env:PI_CODING_AGENT_DIR = $AgentDir
 
+$readyPlugins = @()
 foreach ($name in $Plugins) {
     $dir    = $nameToDir[$name]
     $target = Join-Path $piSource $dir
@@ -231,7 +217,7 @@ foreach ($name in $Plugins) {
         $item = Get-Item $link -Force
         if ($item.LinkType -in @('Junction', 'SymbolicLink')) {
             $current = @($item.Target)[0]
-            if ($current -and ([System.IO.Path]::GetFullPath($current).TrimEnd('\') -ine $target.TrimEnd('\'))) {
+            if (-not $current -or ([System.IO.Path]::GetFullPath($current).TrimEnd('\') -ine $target.TrimEnd('\'))) {
                 Write-Host "Rebuild junction: $name -> $target"
                 Remove-Item $link -Force
                 New-Item -ItemType Junction -Path $link -Target $target | Out-Null
@@ -249,6 +235,23 @@ foreach ($name in $Plugins) {
         New-Item -ItemType Junction -Path $link -Target $target | Out-Null
         Write-Host "Create junction: $name -> $target"
     }
+    $readyPlugins += $name
+}
+
+# 先清掉指向同一插件目录的长路径旧条目，避免同一插件被加载两次。
+$toRemove = @()
+foreach ($entry in $installed) {
+    # Registry/git sources can contain slashes but are not filesystem paths.
+    if ($entry -match '^(npm|git|github|https?|ssh|builtin):') { continue }
+    if ($entry -match '\\' -or $entry -match '/') {
+        $resolved = if ([System.IO.Path]::IsPathRooted($entry)) { $entry } else { Join-Path $AgentDir $entry }
+        foreach ($name in $readyPlugins) {
+            $target = Join-Path $piSource $nameToDir[$name]
+            if ([System.IO.Path]::GetFullPath($resolved).TrimEnd('\') -ieq $target.TrimEnd('\')) {
+                $toRemove += $entry
+            }
+        }
+    }
 }
 
 foreach ($entry in ($toRemove | Select-Object -Unique)) {
@@ -256,7 +259,7 @@ foreach ($entry in ($toRemove | Select-Object -Unique)) {
     Write-Host "Remove long-path entry: $entry"
 }
 
-foreach ($name in $Plugins) {
+foreach ($name in $readyPlugins) {
     $link = Join-Path $AgentDir $name
     if (-not (Test-Path $link)) { continue }
     # Pass the absolute path so Pi normalizes it to a path relative to agentDir,
@@ -274,7 +277,13 @@ foreach ($name in $Plugins) {
 if ($null -eq $previousAgentDir) { Remove-Item Env:PI_CODING_AGENT_DIR -ErrorAction SilentlyContinue }
 else { $env:PI_CODING_AGENT_DIR = $previousAgentDir }
 
+if (($Plugins -contains 'pi-relay') -and -not ($readyPlugins -contains 'pi-relay')) {
+    throw 'Relay installation skipped because its source/link was not verified. Resolve the conflict before syncing the relay prompt.'
+}
+$installRelay = $readyPlugins -contains 'pi-relay'
+
 # 人设同步：<agentDir>/personas/<name>.md，文件名就是人设名。
+# relay 仅按版本更新通用提示词；其他已有同名资源保留，不替用户选择人设。
 # 只在仓库有 personas/*.md 且未指定 -SkipPersonas 时执行。
 if (-not $SkipPersonas) {
     $personaSource = Join-Path $repoRoot 'personas'
@@ -289,6 +298,10 @@ if (-not $SkipPersonas) {
             foreach ($file in $files) {
                 $dest = Join-Path $personaTarget $file.Name
                 if (Test-Path $dest) {
+                    if ($installRelay -and $file.Name -ne '转述者-v3.md') {
+                        Write-Host "Optional persona preserved: $($file.Name)"
+                        continue
+                    }
                     if ((Get-FileHashText $file.FullName) -eq (Get-FileHashText $dest)) {
                         Write-Host "Persona up to date: $($file.Name)"
                         continue
@@ -305,59 +318,27 @@ if (-not $SkipPersonas) {
     }
 }
 
-# 子代理拼装（pi-relay 专用）：
-#   <agentDir>/agents/<name>.md = agents/<name>.frontmatter.md + 对应破甲词
-# 为什么拼：子代理 profile 的正文就是破甲词，职责由转述者派任务时说。
-if ($Plugins -contains 'pi-relay') {
-    $relayAgents = Join-Path $piSource 'relay\agents'
-    if (Test-Path $relayAgents) {
-        $agentTarget = Join-Path $AgentDir 'agents'
-        if (-not (Test-Path $agentTarget)) {
-            New-Item -ItemType Directory -Path $agentTarget -Force | Out-Null
-        }
-
-        # 子代理 -> 破甲词文件（在 <agentDir>/personas/ 下，人设同步已放好）
-        $agentPersonaMap = [ordered]@{
-            'analyzer' = 'GPT_k.md'
-            'executor' = 'dp-海鸥.md'
-        }
-        $stamp = Get-Date -Format 'yyyyMMdd-HHmmss'
-
-        foreach ($agentName in $agentPersonaMap.Keys) {
-            $fmPath = Join-Path $relayAgents "$agentName.frontmatter.md"
-            $personaName = $agentPersonaMap[$agentName]
-            $personaPath = Join-Path (Join-Path $AgentDir 'personas') $personaName
-
-            if (-not (Test-Path $fmPath)) {
-                Write-Warning "Missing frontmatter for agent '$agentName': $fmPath"
-                continue
-            }
-            if (-not (Test-Path $personaPath)) {
-                Write-Warning "Missing persona for agent '$agentName': $personaPath (run without -SkipPersonas)"
-                continue
-            }
-
-            $dest = Join-Path $agentTarget "$agentName.md"
-            if (Test-Path $dest) {
-                $backup = "$dest.bak-$stamp"
-                Copy-Item $dest $backup -Force
-                Write-Host "Backed up existing agent: $agentName.md"
-            }
-
-            # frontmatter + 空行 + 破甲词
-            # 统一成 LF + 无 BOM，保证和 Linux 下装出来的字节一致
-            $fm = (Get-Content $fmPath -Raw -Encoding UTF8) -replace "`r`n", "`n"
-            $pk = (Get-Content $personaPath -Raw -Encoding UTF8) -replace "`r`n", "`n"
-            if (-not $fm.EndsWith("`n`n")) { $fm = $fm.TrimEnd("`n") + "`n`n" }
-            $utf8NoBom = New-Object System.Text.UTF8Encoding $false
-            [System.IO.File]::WriteAllText($dest, ($fm + $pk), $utf8NoBom)
-            Write-Host "Sub-agent installed: $agentName.md (frontmatter + $personaName)"
-        }
+# relay 不创建或重拼子代理档案；模型、名称、正文、thinking 和工具由 Pi 设置管理。
+if ($installRelay) {
+    Write-Host "Sub-agent profiles left unchanged: $(Join-Path $AgentDir 'agents')"
+    Write-Warning 'Sub-agent availability is not validated. Create/select the required sub-agents in Pi settings before using relay; use their actual call names (analyzer/executor are examples).'
+    Write-Host "Optional neutral templates (not installed): $(Join-Path $piSource 'relay\agents')"
+    if ($SkipPersonas) {
+        Write-Host 'Persona sync skipped, including the relay prompt (-SkipPersonas).'
+    }
+    elseif (-not (Test-Path (Join-Path $repoRoot 'personas\转述者-v3.md'))) {
+        Write-Warning 'Relay prompt source is missing: personas/转述者-v3.md. Restore it before syncing the relay prompt.'
     }
 }
 
 Write-Host ''
-Write-Host 'Done. Reopen the Pi session, or run /reload in an existing one.' -ForegroundColor Green
+if ($installRelay) {
+    Write-Host 'Done. Pi CLI: /reload reloads resources. Pi Web/SDK: use the host loading flow; verify the loaded path/version and /relay. Files on disk alone do not prove activation.' -ForegroundColor Green
+    Write-Host "Relay package path: $(Join-Path $AgentDir 'pi-relay') (version: package.json); prompt: $(Join-Path $AgentDir 'personas\转述者-v3.md')"
+}
+else {
+    Write-Host 'Done. Reopen the Pi session, or run /reload in an existing one.' -ForegroundColor Green
+}
 Write-Host "Configured packages:"
 $final = Get-InstalledSources -SettingsPath $settingsPath
 $final | ForEach-Object { Write-Host "  $_" }

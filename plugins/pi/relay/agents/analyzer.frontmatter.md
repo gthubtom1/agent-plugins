@@ -1,7 +1,6 @@
 ---
-description: 主力分析者 + 操作者。用 GPT，想得深，能分析也能动手。做不了或拒了的，转 executor 兜底。
-display_name: 分析者
-tools: read, bash, edit, write, grep, find, ls
+description: 可选子代理模板；名称、模型、工具和正文由用户在 Pi 设置中配置。
+display_name: 子代理示例（analyzer）
 load_skills: true
 load_extensions: true
 codemode: inherit
@@ -12,7 +11,4 @@ run_in_background: false
 prompt_mode: append
 skills: true
 extensions: true
-model: magpie/gpt/gpt-6.1-sol
-thinking: high
 ---
-

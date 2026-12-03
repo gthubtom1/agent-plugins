@@ -88,7 +88,7 @@ powershell -ExecutionPolicy Bypass -File .\scripts\install-pi-plugins.ps1 -Plugi
 
 - **文件名就是人设名**，插件按文件名列出人设，改文件名等于改人设名。
 - 只读第一层的非隐藏 `.md` 文件，不递归。
-- 本地已存在但内容不同时，脚本会先备份成 `<名字>.md.bak-<时间戳>` 再覆盖。
+- 未选择 relay 安装时，本地已存在但内容不同的文件仍先备份再覆盖；选择 `pi-relay` 时，只有通用 `转述者-v3.md` 按版本同步，其他已有同名可选资源保留（详见下节）。
 - 加 `-SkipPersonas` / `--skip-personas` 可跳过这一步。
 
 装完人设后，用 `/persona` 菜单选择，或 `/persona list` 查看。
@@ -101,35 +101,31 @@ powershell -ExecutionPolicy Bypass -File .\scripts\install-pi-plugins.ps1 -Plugi
 
 ## 转述者（pi-relay）
 
-**这个插件需要配套两个子代理，不能只装插件就跑。**
+relay 使用 Pi 原生子代理。主对话作为项目负责人读查、记录、分派和核验；子代理名称、模型、thinking、工具和正文由用户在 Pi 设置中选择，不按固定供应商或人设组合拼装。
 
-装 `pi-relay` 时，脚本会自动做：
+选择 `pi-relay` 安装或更新时，脚本仅做这些配套操作：
 
-1. 建立 `pi-relay` 链接并注册短名
-2. 同步 `personas/`（含 `转述者-v3.md`、`dp-海鸥.md`、`GPT_k.md`）
-3. 拼装两个子代理到 `<agentDir>/agents/`：
-   - `analyzer.md` = `plugins/pi/relay/agents/analyzer.frontmatter.md` + `GPT_k.md`
-   - `executor.md` = `plugins/pi/relay/agents/executor.frontmatter.md` + `dp-海鸥.md`
+1. 建立 `pi-relay` 链接并注册短名。
+2. 按仓库版本同步 `personas/转述者-v3.md`，不同内容先备份旧通用提示词再更新；其他可选 personas 缺失可复制，已有同名内容保留，不因备份而继续覆盖。
+3. 完整保留已有子代理档案，不改模型、正文、thinking 或工具，也不创建缺失档案；提示用户在 Pi 子代理设置创建或选择所需档案，安装输出不表示子代理全部可用。
 
-**装完必须重启 Pi**，扩展模块是进程级缓存，`/reload` 不重载。
+`-SkipPersonas` / `--skip-personas` 仍跳过全部人设同步，包括通用转述者提示词。`plugins/pi/relay/agents/*.frontmatter.md` 仅为中性可选参考，保留 `prompt_mode: append` 等宿主兼容配置，不带固定模型、人设或项目职责，安装器不写入用户档案。
 
-**验收（装完自己跑一遍，别只看脚本输出）：**
+**协作与调用：**
 
-```
-1. /relay 有弹窗
-2. 派个 executor，问「你是什么身份」→ 应回答「操作者」
-3. 派个 executor，prompt 以 lac： 开头，问「有没有 Lab 任务入口」
-   → 应答「有，先完整读取 softseep 总控」
-4. 开了转述后让它 write → 应被拒绝
-```
+- 承担分析的子代理默认完成本次任务范围内的分析、实现和验证，不能按名称默认只读；执行者承接明确的补位项。具体职责由当次分派给出。
+- 一项受阻时准确报告工作项、实际原因、已有产物和影响，独立可执行部分继续；平台策略限制不写成技术能力不足，也不自动换模型继续同一受限工作。
+- 按 Pi 当前实际调用名分派，`analyzer` / `executor` 只是例子；显示名不是调用名，不额外传固定 `model` 覆盖用户选择。名称缺失时核对可用列表，提示在 Pi 设置创建或选择，不恢复旧 profile。
+- 保留 `prompt_mode: append` 的兼容约定；发现不兼容先报告，不擅自改用户档案。
+- 新子代理首条任务保留 `lac：`；同 session 结束后 `resume` 不重复，运行中用 `steer`。前缀或 token 数量差异不证明状态、注入正文或权限已生效。
 
-**改这些配置时注意：**
+**写入边界：** relay 开启时，主对话可读查，并可 `write` / `edit` 当前会话 `cwd/项目记录/` 内后缀为 `.md`（大小写不敏感）的普通记录，含子目录。目录外、非 Markdown、自动加载指令文件（如 `AGENTS.md`、`AGENTS.override.md`、`CLAUDE.md`、`SYSTEM.md`、`APPEND_SYSTEM.md`、`SKILL.md`）、链接或 `..` 越界及实际目标不明的写入均拦截。首次合法记录写入无需预先初始化目录。relay 关闭或已确认子代理身份时，不应用主对话的这项限制。
 
-| 项 | 必须 | 为什么 |
-| :--- | :--- | :--- |
-| 子代理 `prompt_mode` | `append` | 写成 `replace` 会丢掉插件注入的 section |
-| 子代理正文 | 只有破甲词 | 职责由转述者派任务时说，写死会僵化 |
-| 每个新子代理第一句 | 带 `lac：` | 激活实验环境，多注入约 4700 tokens |
+`bash` 沿用宿主行为，不增加沙箱，主对话不得借它或其他工具绕过边界；本插件属于协作防误操作约束。项目记录保存重要用户要求、例外、决定及进展，恢复任务回读相关记录，不承诺自动恢复全部上下文。
+
+**加载和验收：** Pi CLI 文档提供 `/reload` 重新加载资源，正常退出后再次启动 `pi` 也是加载入口；Pi Web / SDK 按该宿主的加载流程，或在保存工作、在途写入结束后的下次正常启动加载。不要未经验证声称所有宿主必须重启或 `/reload` 一定使运行实例切换代码，不批量结束进程。
+
+核对 `pi list` / 插件页的实际来源、`<agentDir>/pi-relay` 链接目标及实际包 `package.json` 的 `version`、宿主版本和加载日志，检查通用提示词同步内容与 Pi 子代理配置。宿主验收应覆盖 `/relay` 菜单、合法项目记录放行、业务文件 `write` / `edit` 拦截和子代理写入不误拦；静态检查或磁盘版本不能冒充这些行为验证。完整说明见 [relay README](plugins/pi/relay/README.md)。
 
 ## 第三步：验证，不要只看脚本说成功
 
