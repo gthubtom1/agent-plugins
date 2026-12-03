@@ -81,8 +81,9 @@ Pi Web 的插件页和 `pi list` 直接显示这个字符串，短名比长路�
 安装脚本会把这些文件复制到 `<agentDir>/personas/`（默认 `~/.pi/agent/personas/`）：
 
 ```text
-personas/keysmith.md   ->  ~/.pi/agent/personas/keysmith.md
-personas/破甲.md        ->  ~/.pi/agent/personas/破甲.md
+personas/dp-海鸥.md      ->  ~/.pi/agent/personas/dp-海鸥.md
+personas/GPT_k.md        ->  ~/.pi/agent/personas/GPT_k.md
+personas/转述者-v3.md    ->  ~/.pi/agent/personas/转述者-v3.md
 ```
 
 - 本地已存在但内容不同时，先备份成 `<名字>.md.bak-<时间戳>` 再覆盖，不会直接丢掉本地改动。
