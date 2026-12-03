@@ -16,7 +16,8 @@
       "./plugins/pi/persona/persona.ts",
       "./plugins/pi/rewind/rewind.ts",
       "./plugins/pi/remote/remote.ts",
-      "./plugins/pi/lab/index.ts"
+      "./plugins/pi/lab/index.ts",
+      "./plugins/pi/relay/index.ts"
     ]
   },
   "repository": {

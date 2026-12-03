@@ -16,6 +16,7 @@
 | [`cmd-guard`](plugins/pi/cmd-guard/README.md) | `pi-cmd-guard` | 命令超时兜底、GUI 拦截、命令运行健康报告 | `/guard`、`/stall` |
 | [`retry-level`](plugins/pi/retry-level/README.md) | `pi-retry-level` | 调整模型请求重试档位 | `/retry` |
 | [`lab`](plugins/pi/lab/README.md) | `pi-lab` | 保存常用语，添加 `lab:` 前缀填入输入框 | `/lab`、`/LAB` |
+| [`relay`](plugins/pi/relay/README.md) | `pi-relay` | 把主对话变成项目负责人，派子代理干活（需配两个子代理） | `/relay` |
 
 「安装短名」就是 `settings.json` 里 `packages` 会出现的字符串，也是 Pi Web 插件页显示的名称。
 

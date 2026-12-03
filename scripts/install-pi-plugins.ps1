@@ -76,6 +76,7 @@ $catalog = [ordered]@{
     'persona'     = 'pi-persona'
     'rewind'      = 'pi-rewind'
     'persona-old' = 'pi-persona-old'
+    'relay'       = 'pi-relay'
 }
 
 # 默认不装 persona（新版），因为多数用法是与 persona-old 二选一；
@@ -87,6 +88,7 @@ $defaultPlugins = @(
     'pi-lab',
     'pi-rewind'
 )
+# pi-relay 不在默认列表：它需要配套两个子代理，显式 -Plugins pi-relay 装。
 
 $nameToDir = @{}
 foreach ($k in $catalog.Keys) { $nameToDir[$catalog[$k]] = $k }
@@ -299,6 +301,57 @@ if (-not $SkipPersonas) {
                 Copy-Item $file.FullName $dest -Force
                 Write-Host "Persona installed: $($file.Name)"
             }
+        }
+    }
+}
+
+# 子代理拼装（pi-relay 专用）：
+#   <agentDir>/agents/<name>.md = agents/<name>.frontmatter.md + 对应破甲词
+# 为什么拼：子代理 profile 的正文就是破甲词，职责由转述者派任务时说。
+if ($Plugins -contains 'pi-relay') {
+    $relayAgents = Join-Path $piSource 'relay\agents'
+    if (Test-Path $relayAgents) {
+        $agentTarget = Join-Path $AgentDir 'agents'
+        if (-not (Test-Path $agentTarget)) {
+            New-Item -ItemType Directory -Path $agentTarget -Force | Out-Null
+        }
+
+        # 子代理 -> 破甲词文件（在 <agentDir>/personas/ 下，人设同步已放好）
+        $agentPersonaMap = [ordered]@{
+            'analyzer' = 'GPT_k.md'
+            'executor' = 'dp-海鸥.md'
+        }
+        $stamp = Get-Date -Format 'yyyyMMdd-HHmmss'
+
+        foreach ($agentName in $agentPersonaMap.Keys) {
+            $fmPath = Join-Path $relayAgents "$agentName.frontmatter.md"
+            $personaName = $agentPersonaMap[$agentName]
+            $personaPath = Join-Path (Join-Path $AgentDir 'personas') $personaName
+
+            if (-not (Test-Path $fmPath)) {
+                Write-Warning "Missing frontmatter for agent '$agentName': $fmPath"
+                continue
+            }
+            if (-not (Test-Path $personaPath)) {
+                Write-Warning "Missing persona for agent '$agentName': $personaPath (run without -SkipPersonas)"
+                continue
+            }
+
+            $dest = Join-Path $agentTarget "$agentName.md"
+            if (Test-Path $dest) {
+                $backup = "$dest.bak-$stamp"
+                Copy-Item $dest $backup -Force
+                Write-Host "Backed up existing agent: $agentName.md"
+            }
+
+            # frontmatter + 空行 + 破甲词
+            # 统一成 LF + 无 BOM，保证和 Linux 下装出来的字节一致
+            $fm = (Get-Content $fmPath -Raw -Encoding UTF8) -replace "`r`n", "`n"
+            $pk = (Get-Content $personaPath -Raw -Encoding UTF8) -replace "`r`n", "`n"
+            if (-not $fm.EndsWith("`n`n")) { $fm = $fm.TrimEnd("`n") + "`n`n" }
+            $utf8NoBom = New-Object System.Text.UTF8Encoding $false
+            [System.IO.File]::WriteAllText($dest, ($fm + $pk), $utf8NoBom)
+            Write-Host "Sub-agent installed: $agentName.md (frontmatter + $personaName)"
         }
     }
 }

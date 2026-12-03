@@ -27,7 +27,7 @@ SKIP_PERSONAS=0
 PERSONA_SOURCE="$REPO_ROOT/personas"
 
 # 目录名 -> 安装短名。persona 与 persona-old 都注册 /persona，只能启用其中一个。
-ALL_NAMES="pi-cmd-guard pi-retry-level pi-remote pi-lab pi-persona pi-rewind pi-persona-old"
+ALL_NAMES="pi-cmd-guard pi-retry-level pi-remote pi-lab pi-persona pi-rewind pi-persona-old pi-relay"
 DEFAULT_PLUGINS="pi-cmd-guard pi-retry-level pi-remote pi-lab pi-rewind"
 
 dir_for() {
@@ -39,6 +39,7 @@ dir_for() {
         pi-persona)     echo persona ;;
         pi-rewind)      echo rewind ;;
         pi-persona-old) echo persona-old ;;
+        pi-relay)       echo relay ;;
         *) return 1 ;;
     esac
 }
@@ -225,6 +226,35 @@ if [ "$SKIP_PERSONAS" != "1" ] && [ -d "$PERSONA_SOURCE" ]; then
         done
     fi
 fi
+
+# 子代理拼装（pi-relay 专用）：
+#   <agentDir>/agents/<name>.md = agents/<name>.frontmatter.md + 对应破甲词
+case " $PLUGINS " in
+  *" pi-relay "*)
+    relay_agents="$PI_SOURCE/relay/agents"
+    if [ -d "$relay_agents" ]; then
+      mkdir -p "$AGENT_DIR/agents"
+      stamp="$(date +%Y%m%d-%H%M%S)"
+      for pair in "analyzer:GPT_k.md" "executor:dp-海鸥.md"; do
+        name="${pair%%:*}"
+        persona="${pair#*:}"
+        fm="$relay_agents/$name.frontmatter.md"
+        pk="$AGENT_DIR/personas/$persona"
+        dest="$AGENT_DIR/agents/$name.md"
+        if [ ! -f "$fm" ]; then echo "WARN: missing $fm" >&2; continue; fi
+        if [ ! -f "$pk" ]; then echo "WARN: missing $pk (run without --skip-personas)" >&2; continue; fi
+        if [ -f "$dest" ]; then
+          cp "$dest" "$dest.bak-$stamp"
+          echo "Backed up existing agent: $name.md"
+        fi
+        # frontmatter 文件本身以 "---" + 空行结尾，直接接破甲词
+        cat "$fm" > "$dest"
+        cat "$pk" >> "$dest"
+        echo "Sub-agent installed: $name.md (frontmatter + $persona)"
+      done
+    fi
+    ;;
+esac
 
 echo
 echo "Done. Reopen the Pi session, or run /reload in an existing one."

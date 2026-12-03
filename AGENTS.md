@@ -77,6 +77,7 @@ powershell -ExecutionPolicy Bypass -File .\scripts\install-pi-plugins.ps1 -Plugi
 | `plugins/pi/rewind` | `pi-rewind` |
 | `plugins/pi/persona` | `pi-persona` |
 | `plugins/pi/persona-old` | `pi-persona-old` |
+| `plugins/pi/relay` | `pi-relay` |
 
 **`pi-persona` 和 `pi-persona-old` 都注册 `/persona` 命令，只能启用其中一个。**
 两个都装会冲突。如果用户没明确说要哪个，问他，不要默认两个都装。
@@ -97,6 +98,38 @@ powershell -ExecutionPolicy Bypass -File .\scripts\install-pi-plugins.ps1 -Plugi
 仓库的 `plugins/pi/lab/phrases.json` 是随插件分发的常用语备份。新电脑安装 `pi-lab` 后，首次启动 Pi、`/reload` 或打开 `/lab` 时，会在本机 `lab/phrases.json` 不存在的情况下自动导入，无需另外复制文件。数据目录遵循 `PI_CODING_AGENT_DIR`。
 
 已有本地常用语不会被覆盖或合并；用户主动清空的列表也不会重新导入。菜单里的编辑只写本机，不会自动上传 GitHub。用户要求备份最新常用语时，把本机 `lab/phrases.json` 原样更新到仓库的 `plugins/pi/lab/phrases.json`，验证格式后提交并推送。仓库公开，不要放入凭据。
+
+## 转述者（pi-relay）
+
+**这个插件需要配套两个子代理，不能只装插件就跑。**
+
+装 `pi-relay` 时，脚本会自动做：
+
+1. 建立 `pi-relay` 链接并注册短名
+2. 同步 `personas/`（含 `转述者-v3.md`、`dp-海鸥.md`、`GPT_k.md`）
+3. 拼装两个子代理到 `<agentDir>/agents/`：
+   - `analyzer.md` = `plugins/pi/relay/agents/analyzer.frontmatter.md` + `GPT_k.md`
+   - `executor.md` = `plugins/pi/relay/agents/executor.frontmatter.md` + `dp-海鸥.md`
+
+**装完必须重启 Pi**，扩展模块是进程级缓存，`/reload` 不重载。
+
+**验收（装完自己跑一遍，别只看脚本输出）：**
+
+```
+1. /relay 有弹窗
+2. 派个 executor，问「你是什么身份」→ 应回答「操作者」
+3. 派个 executor，prompt 以 lac： 开头，问「有没有 Lab 任务入口」
+   → 应答「有，先完整读取 softseep 总控」
+4. 开了转述后让它 write → 应被拒绝
+```
+
+**改这些配置时注意：**
+
+| 项 | 必须 | 为什么 |
+| :--- | :--- | :--- |
+| 子代理 `prompt_mode` | `append` | 写成 `replace` 会丢掉插件注入的 section |
+| 子代理正文 | 只有破甲词 | 职责由转述者派任务时说，写死会僵化 |
+| 每个新子代理第一句 | 带 `lac：` | 激活实验环境，多注入约 4700 tokens |
 
 ## 第三步：验证，不要只看脚本说成功
 
