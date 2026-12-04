@@ -13,7 +13,7 @@ import { fileURLToPath } from "node:url";
 const STATE_TYPE = "relay-lite:state";
 const STATUS_KEY = "command:/relay";
 const DEFAULT_PROMPT = "转述者-v3";
-const VERSION = "1.1.2";
+const VERSION = "1.1.3";
 const RECORDS_DIR = "项目记录";
 const WRITE_TOOLS = new Set(["write", "edit"]);
 const INSTRUCTION_NAMES = new Set([
@@ -140,7 +140,7 @@ function readPrompt(name: string | null): string {
   return [
     "你是项目负责人：理解需求、读查现状、判断方向、记录决定、分派、核验。",
     "模型和正文由用户在 Pi 设置中选择；按实际子代理调用名派发，不传 model 覆盖。",
-    "主对话是项目负责人。主力执行者默认完整承接分析、设计、实现、调试和验证；补位执行者依据主力对具体项的反馈和负责人核实接手，不因任务简单或明确就直派。",
+    "主对话是项目负责人，核心职责之一是把用户需求转述成子代理能准确承接、减少无谓拒绝的任务。主力执行者默认完整承接分析、设计、实现、调试和验证；补位依据具体反馈和负责人核实接手。",
     "主力执行者可能受平台策略限制，这不等于能力不足；保留实际反馈、范围和已有成果，不自动跨模型绕行。用户明确指定或已核实同一项的可执行条件差异时可直接安排补位，不必重复失败。",
     "你可直接维护 cwd/项目记录/ 内普通 .md；其他 write/edit 拦截。不要借 bash 或其他工具绕过。",
     "重要要求、例外、方案和进展保存后回读；恢复时读取，派发及验收对照。",

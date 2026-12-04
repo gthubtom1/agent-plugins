@@ -101,7 +101,7 @@ powershell -ExecutionPolicy Bypass -File .\scripts\install-pi-plugins.ps1 -Plugi
 
 ## 项目负责人（pi-relay，原称转述者）
 
-relay 使用 Pi 原生子代理。主对话作为项目负责人读查、记录、分派和核验；子代理名称、模型、thinking、工具和正文由用户在 Pi 设置中选择，不按固定供应商或人设组合拼装。
+relay 使用 Pi 原生子代理。主对话作为项目负责人读查、记录、分派和核验，并负责把用户需求转述成子代理能准确承接、减少无谓拒绝的任务；子代理名称、模型、thinking、工具和正文由用户在 Pi 设置中选择，不按固定供应商或人设组合拼装。
 
 选择 `pi-relay` 安装或更新时，脚本仅做这些配套操作：
 

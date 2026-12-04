@@ -137,7 +137,7 @@ test('branch switching resets state and ignores abandoned entries',()=>{
 });
 test('status uses the actual AgentDir and does not depend on model or fixed profile names',async()=>{
  const f=fixture(on());await f.command('status');
- const text=f.messages.join('\n');assert.ok(text.includes(agent));assert.ok(text.includes('1.1.2'));
+ const text=f.messages.join('\n');assert.ok(text.includes(agent));assert.ok(text.includes('1.1.3'));
  assert.ok(!text.includes('GPT-6.1'));assert.ok(!text.includes('analyzer.md'));
 });
 test('bad restored prompt name falls back safely without reading an external file',()=>{

@@ -44,7 +44,7 @@ try{
  assert.equal(fs.readFileSync(path.join(cwd,'项目记录','note .md'),'utf8'),'normalized record');
  assert.equal(fs.existsSync(path.join(cwd,'项目记录','note\u00a0.md')),false);
  await ext.commands.get('relay').handler('status',ctx);
- assert.ok(notifications.some(s=>s.includes('1.1.2')));
+ assert.ok(notifications.some(s=>s.includes('1.1.3')));
  await ext.commands.get('relay').handler('off',ctx);
  assert.equal(options.sections.relay,undefined);assert.equal(options.sections.other,'keep');
  console.log('PASS real SDK discovery, /relay, prompt, write gate, native temp-file write/readback, status and off; no model called');
