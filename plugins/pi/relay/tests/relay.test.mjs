@@ -129,11 +129,61 @@ test('branch switching resets state and ignores abandoned entries',()=>{
 });
 test('status uses the actual AgentDir and does not depend on model or fixed profile names',async()=>{
  const f=fixture(on());await f.command('status');
- const text=f.messages.join('\n');assert.ok(text.includes(agent));assert.ok(text.includes('1.1.0'));
+ const text=f.messages.join('\n');assert.ok(text.includes(agent));assert.ok(text.includes('1.1.1'));
  assert.ok(!text.includes('GPT-6.1'));assert.ok(!text.includes('analyzer.md'));
 });
 test('bad restored prompt name falls back safely without reading an external file',()=>{
  const f=fixture([{type:'custom',customType:'relay-lite:state',data:{on:true,prompt:'../../external'}}]);
  const options={sections:{}};f.emit('before_agent_start',{prompt:'hello',systemPromptOptions:options});
  assert.equal(options.sections.relay,'fixture prompt');
+});
+
+test('running query identifies the exact task and preserves the native result',()=>{
+ const f=fixture(on());const native={type:'text',text:'Wait budget exhausted; subagent A is running.'};
+ const details={kind:'pi-web-subagent',sessionId:'A',description:'original test writer',status:'running'};
+ const structured={sessionId:'A',status:'running'};
+ const event={toolName:'get_subagent_result',input:{agent_id:'A'},details,content:[native],structuredContent:structured,isError:false};
+ const patch=f.emit('tool_result',event);
+ assert.ok(patch.content[0].text.includes('session=A'));
+ assert.ok(patch.content[0].text.includes('original test writer'));
+ assert.ok(patch.content[0].text.includes('本次观察=running'));
+ assert.ok(patch.content[0].text.includes('尚未确认'));
+ assert.equal(patch.content[1],native);assert.equal(patch.structuredContent,structured);
+ assert.equal(patch.details,undefined);assert.equal(patch.isError,undefined);
+ assert.equal(event.details,details);assert.equal(event.isError,false);
+});
+test('another task failure cannot relabel the queried running task',()=>{
+ const f=fixture(on());
+ const failure=f.emit('tool_result',{toolName:'get_subagent_result',input:{agent_id:'B'},content:[{type:'text',text:'transport error'}],
+ details:{kind:'pi-web-subagent',sessionId:'B',description:'production writer',status:'failed'},isError:true});
+ assert.ok(failure.content[0].text.includes('session=B'));assert.ok(failure.content[0].text.includes('本次观察=failed'));
+ const running=f.emit('tool_result',{toolName:'get_subagent_result',input:{agent_id:'A'},content:[{type:'text',text:'still running'}],
+ details:{kind:'pi-web-subagent',sessionId:'A',description:'test writer',status:'running'}});
+ assert.ok(running.content[0].text.includes('session=A'));assert.ok(running.content[0].text.includes('本次观察=running'));
+ assert.ok(!running.content[0].text.includes('production writer'));
+});
+test('missing or mismatched result metadata stays unknown without parsing error text',()=>{
+ const f=fixture(on());
+ for(const details of [undefined,{kind:'pi-web-subagent',sessionId:'B',description:'other task',status:'failed'}]){
+  const patch=f.emit('tool_result',{toolName:'get_subagent_result',input:{agent_id:'A'},details,
+   content:[{type:'text',text:'Subagent failed; other session B'}],isError:true});
+  assert.ok(patch.content[0].text.includes('session=A'));assert.ok(patch.content[0].text.includes('本次观察=未确认'));
+  assert.ok(!patch.content[0].text.includes('本次观察=failed'));assert.ok(!patch.content[0].text.includes('other task'));
+ }
+});
+test('finished query is not described as proof that related background writes have stopped',()=>{
+ const f=fixture(on());
+ for(const status of ['completed','failed','aborted','interrupted']){
+  const patch=f.emit('tool_result',{toolName:'get_subagent_result',input:{agent_id:'A'},content:[],
+   details:{kind:'pi-web-subagent',sessionId:'A',description:'job',status}});
+  assert.ok(patch.content[0].text.includes(`本次观察=${status}`));
+  assert.ok(patch.content[0].text.includes('仍核对'));assert.ok(!patch.content[0].text.includes('已释放'));
+ }
+});
+test('result annotation does not affect disabled relay, child sessions, or unrelated tools',()=>{
+ const event={toolName:'get_subagent_result',input:{agent_id:'A'},content:[],details:{kind:'pi-web-subagent',sessionId:'A',status:'running'}};
+ assert.equal(fixture().emit('tool_result',event),undefined);
+ const marker={type:'custom',customType:'pi-web:subagent',data:{version:1,parentSessionId:'parent',parentSessionPath:'/parent.jsonl'}};
+ assert.equal(fixture([...on(),marker],'child').emit('tool_result',event),undefined);
+ assert.equal(fixture(on()).emit('tool_result',{...event,toolName:'read'}),undefined);
 });

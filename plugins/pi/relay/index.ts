@@ -13,7 +13,7 @@ import { fileURLToPath } from "node:url";
 const STATE_TYPE = "relay-lite:state";
 const STATUS_KEY = "command:/relay";
 const DEFAULT_PROMPT = "转述者-v3";
-const VERSION = "1.1.0";
+const VERSION = "1.1.1";
 const RECORDS_DIR = "项目记录";
 const WRITE_TOOLS = new Set(["write", "edit"]);
 const INSTRUCTION_NAMES = new Set([
@@ -144,6 +144,7 @@ function readPrompt(name: string | null): string {
     "分析者可能受平台策略限制，这不等于能力不足；保留实际反馈、范围和已有成果，不自动跨模型绕行。",
     "你可直接维护 cwd/项目记录/ 内普通 .md；其他 write/edit 拦截。不要借 bash 或其他工具绕过。",
     "重要要求、例外、方案和进展保存后回读；恢复时读取，派发及验收对照。",
+    "按session ID核对任务及状态；等待结束不是任务停止。重派共享路径前确认原写入已停止，否则只做隔离候选；接手者完成不代表原写入者已停止。",
     "正常读取和 bash 能力保持现状，hook 不是完整沙箱。读产物和证据，不只信完成声明。",
   ].join("\n");
 }
@@ -228,9 +229,30 @@ export default function relayLite(pi: ExtensionAPI) {
         block: true,
         reason: `转述者本次写入已拦截：${error instanceof Error ? error.message : String(error)}。` +
           `可直接维护 ${path.join(ctx.cwd, RECORDS_DIR)} 内普通 .md；业务实现默认派分析者，` +
-          "按 Pi 实际子代理调用名选择，不覆盖其模型。不要用其他工具绕过。",
+          "按 Pi 实际子代理调用名选择，不覆盖其模型。若是重派，先按原session ID核实相关写入已停止；" +
+          "确认不了则只写独立候选产物，不接管原共享路径。本次写入被拦不代表旧代理已停止。不要用其他工具绕过。",
       };
     }
+  });
+  // 原生查询正文未必包含description。只补齐本次查询身份，不推断文件归属或替代状态机。
+  pi.on("tool_result", (event: any, ctx: any) => {
+    if (!state.on || isSubagentSession(ctx) || event.toolName !== "get_subagent_result") return;
+    const id = event.input?.agent_id;
+    if (typeof id !== "string" || !id) return;
+    const d = event.details;
+    const matched = d?.kind === "pi-web-subagent" && d.sessionId === id;
+    const known = matched && typeof d.status === "string" &&
+      ["queued", "starting", "running", "completed", "failed", "aborted", "interrupted"].includes(d.status);
+    const task = matched && typeof d.description === "string" && d.description
+      ? `；任务=${JSON.stringify(d.description.slice(0, 240))}` : "";
+    const identity = `【本次子代理查询】session=${id}${task}；本次观察=${known ? d.status : "未确认"}。`;
+    const guidance = !known || ["queued", "starting", "running"].includes(d.status)
+      ? " 尚未确认该ID相关写入已释放；不能把其他ID的错误或本次等待结束当作它已停止。需要接手时先核实，确认不了则只做隔离候选产物。"
+      : " 终态只属于这个ID；接手前仍核对已有产物及相关后台写入，不由另一个ID的状态代替。";
+    const update: any = { content: [{ type: "text", text: identity + guidance }, ...(event.content ?? [])] };
+    // 内容补充不丢掉结构化结果；原details、isError和错误正文由宿主原样保留。
+    if ("structuredContent" in event) update.structuredContent = event.structuredContent;
+    return update;
   });
   pi.on("session_start", (_event: any, ctx: any) => {
     promptOptions = undefined;
