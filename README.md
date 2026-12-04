@@ -73,11 +73,11 @@ Pi Web 的插件页和 `pi list` 直接显示这个字符串，短名比长路�
 默认安装 `pi-cmd-guard`、`pi-retry-level`、`pi-remote`、`pi-lab`、`pi-rewind`。
 `pi-persona` 和 `pi-persona-old` 都注册 `/persona`，脚本不会默认装任何一个，需要时显式指定，且两者只能选一个。
 
-## 转述者（pi-relay）配套配置
+## 项目负责人（pi-relay，原称转述者）配套配置
 
-显式用 `-Plugins pi-relay` / `-p pi-relay` 安装。主对话作为项目负责人读查现状、保存项目记录、分派和核验，业务分析、实现和验证默认交给承担任务的子代理，执行者承接具体补位项。
+显式用 `-Plugins pi-relay` / `-p pi-relay` 安装。主对话作为项目负责人读查现状、保存项目记录、分派和核验，业务分析、设计、实现、调试和验证默认由主力执行者完整承担；补位执行者根据主力实际反馈与负责人核实接手具体项，不因工作简单或明确就绕过主力。用户明确指定或已有已核实条件差异的安排除外。
 
-子代理名称、模型、thinking、工具和正文均由用户在 Pi 设置中选择；安装器完整保留已有档案，不按固定模型和人设重拼，也不静默创建缺失子代理。源码 `agents/*.frontmatter.md` 是保留 `prompt_mode: append` 等兼容配置的中性可选模板。缺档案时到 Pi 子代理设置创建或选择，安装成功不等于子代理已可用；调用时使用 Pi 当前实际调用名，`analyzer` / `executor` 仅为示例。
+子代理名称、模型、thinking、工具和正文均由用户在 Pi 设置中选择；安装器完整保留已有档案，不按固定模型和人设重拼，也不静默创建缺失子代理。源码 `agents/*.frontmatter.md` 是保留 `prompt_mode: append` 等兼容配置的可选角色模板，description说明主力/补位定位但不指定模型或追加职责正文。缺档案时到 Pi 子代理设置创建或选择，安装成功不等于子代理已可用；调用时使用 Pi 当前实际调用名，`analyzer` / `executor` 仅为示例。
 
 选择 relay 安装或更新时，通用 `personas/转述者-v3.md` 按仓库版本同步；其他可选 personas 缺失时可提供，已有同名内容保留。`-SkipPersonas` / `--skip-personas` 仍跳过全部人设同步，包含通用转述者提示词。
 

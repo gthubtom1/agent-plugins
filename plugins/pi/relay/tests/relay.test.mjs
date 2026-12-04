@@ -43,6 +43,14 @@ test('off leaves tools unchanged; on allows new nested Markdown and normalized @
  }
  assert.equal(fs.existsSync(path.join(cwd,'项目记录')),false,'preflight must not create files');
 });
+test('renamed project-owner menu still toggles the existing relay mode',async()=>{
+ const f=fixture(on());const titles=[];
+ f.ctx.ui.select=async(title,items)=>{titles.push(title);return items[0];};
+ await f.command('');assert.equal(f.write('src/app.ts').result,undefined);
+ await f.command('');assert.equal(f.write('src/app.ts').result?.block,true);
+ assert.ok(titles.every(x=>x==='项目负责人设置'));
+ assert.ok(f.messages.some(x=>x.includes('项目负责人模式已开')));
+});
 test('root escape, sibling directory, non-Markdown and loaded instruction names are blocked',()=>{
  const f=fixture(on());
  for(const p of ['src/app.ts','README.md','项目记录-x/a.md','项目记录/../outside.md',
@@ -129,7 +137,7 @@ test('branch switching resets state and ignores abandoned entries',()=>{
 });
 test('status uses the actual AgentDir and does not depend on model or fixed profile names',async()=>{
  const f=fixture(on());await f.command('status');
- const text=f.messages.join('\n');assert.ok(text.includes(agent));assert.ok(text.includes('1.1.1'));
+ const text=f.messages.join('\n');assert.ok(text.includes(agent));assert.ok(text.includes('1.1.2'));
  assert.ok(!text.includes('GPT-6.1'));assert.ok(!text.includes('analyzer.md'));
 });
 test('bad restored prompt name falls back safely without reading an external file',()=>{

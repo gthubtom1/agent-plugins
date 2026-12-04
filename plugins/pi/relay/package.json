@@ -1,6 +1,6 @@
 {
   "name": "pi-relay",
-  "version": "1.1.1",
+  "version": "1.1.2",
   "type": "module",
   "license": "MIT",
   "repository": {
@@ -9,7 +9,7 @@
     "directory": "plugins/pi/relay"
   },
   "peerDependencies": { "@earendil-works/pi-coding-agent": ">=1.0.0" },
-  "description": "转述者：项目负责人、原生子代理协作和项目记录 Markdown 写入边界；模型与正文由 Pi 设置管理",
+  "description": "项目负责人（/relay）：主力与补位执行者协作、项目记录 Markdown 写入边界；模型与正文由 Pi 设置管理",
   "scripts": { "test": "node --test tests/relay.test.mjs" },
   "keywords": ["pi-package", "relay", "subagent"],
   "pi": { "extensions": ["./index.ts"] }

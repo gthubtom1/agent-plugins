@@ -13,7 +13,7 @@ import { fileURLToPath } from "node:url";
 const STATE_TYPE = "relay-lite:state";
 const STATUS_KEY = "command:/relay";
 const DEFAULT_PROMPT = "转述者-v3";
-const VERSION = "1.1.1";
+const VERSION = "1.1.2";
 const RECORDS_DIR = "项目记录";
 const WRITE_TOOLS = new Set(["write", "edit"]);
 const INSTRUCTION_NAMES = new Set([
@@ -140,8 +140,8 @@ function readPrompt(name: string | null): string {
   return [
     "你是项目负责人：理解需求、读查现状、判断方向、记录决定、分派、核验。",
     "模型和正文由用户在 Pi 设置中选择；按实际子代理调用名派发，不传 model 覆盖。",
-    "默认由分析者完成本次范围内的分析、实现和验证；操作者接明确适合的补位项。",
-    "分析者可能受平台策略限制，这不等于能力不足；保留实际反馈、范围和已有成果，不自动跨模型绕行。",
+    "主对话是项目负责人。主力执行者默认完整承接分析、设计、实现、调试和验证；补位执行者依据主力对具体项的反馈和负责人核实接手，不因任务简单或明确就直派。",
+    "主力执行者可能受平台策略限制，这不等于能力不足；保留实际反馈、范围和已有成果，不自动跨模型绕行。用户明确指定或已核实同一项的可执行条件差异时可直接安排补位，不必重复失败。",
     "你可直接维护 cwd/项目记录/ 内普通 .md；其他 write/edit 拦截。不要借 bash 或其他工具绕过。",
     "重要要求、例外、方案和进展保存后回读；恢复时读取，派发及验收对照。",
     "按session ID核对任务及状态；等待结束不是任务停止。重派共享路径前确认原写入已停止，否则只做隔离候选；接手者完成不代表原写入者已停止。",
@@ -169,10 +169,10 @@ export default function relayLite(pi: ExtensionAPI) {
   }
   function persist(ctx: any): void {
     try { pi.appendEntry(STATE_TYPE, { ...state }); }
-    catch (error) { notify(ctx, `转述状态保存失败：${String(error)}`, "warning"); }
+    catch (error) { notify(ctx, `项目负责人模式状态保存失败：${String(error)}`, "warning"); }
   }
   function applyUi(ctx: any): void {
-    ctx.ui?.setStatus?.(STATUS_KEY, isSubagentSession(ctx) ? undefined : state.on ? "● 转述 开" : "○ 转述 关");
+    ctx.ui?.setStatus?.(STATUS_KEY, isSubagentSession(ctx) ? undefined : state.on ? "● 项目负责人 开" : "○ 项目负责人 关");
   }
   function cleanRelay(options: any): void {
     if (options?.sections) delete options.sections.relay;
@@ -187,12 +187,12 @@ export default function relayLite(pi: ExtensionAPI) {
     persist(ctx);
     applyUi(ctx);
     notify(ctx, on
-      ? `转述已开：可读查并维护 ${path.join(ctx.cwd, RECORDS_DIR)} 内普通 .md；业务实现默认委派。`
-      : "转述已关：已撤销本插件的负责人 section 和主对话写入限制。");
+      ? `项目负责人模式已开：可读查并维护 ${path.join(ctx.cwd, RECORDS_DIR)} 内普通 .md；业务实现默认交主力执行者。`
+      : "项目负责人模式已关：已撤销本插件的负责人 section 和主对话写入限制。");
   }
   function statusLines(ctx: any): string[] {
     return [
-      `转述：${state.on ? "开" : "关"}（插件 ${VERSION}）`,
+      `项目负责人模式：${state.on ? "开" : "关"}（插件 ${VERSION}）`,
       `提示词：${state.prompt ?? DEFAULT_PROMPT}`,
       `提示词目录：${personaDir()}`,
       `主对话记录范围：${path.join(ctx.cwd, RECORDS_DIR)} 内普通 .md`,
@@ -227,8 +227,8 @@ export default function relayLite(pi: ExtensionAPI) {
     } catch (error) {
       return {
         block: true,
-        reason: `转述者本次写入已拦截：${error instanceof Error ? error.message : String(error)}。` +
-          `可直接维护 ${path.join(ctx.cwd, RECORDS_DIR)} 内普通 .md；业务实现默认派分析者，` +
+        reason: `项目负责人本次写入已拦截：${error instanceof Error ? error.message : String(error)}。` +
+          `可直接维护 ${path.join(ctx.cwd, RECORDS_DIR)} 内普通 .md；业务实现默认派主力执行者，` +
           "按 Pi 实际子代理调用名选择，不覆盖其模型。若是重派，先按原session ID核实相关写入已停止；" +
           "确认不了则只写独立候选产物，不接管原共享路径。本次写入被拦不代表旧代理已停止。不要用其他工具绕过。",
       };
@@ -266,25 +266,25 @@ export default function relayLite(pi: ExtensionAPI) {
   });
 
   pi.registerCommand("relay", {
-    description: "转述者：开关 / 选提示词 / 查看记录范围",
+    description: "项目负责人：开关 / 选提示词 / 查看记录范围（/relay）",
     handler: async (args: string, ctx: any) => {
       if (isSubagentSession(ctx)) {
-        notify(ctx, "当前是子代理会话，转述者开关用于主对话。", "warning");
+        notify(ctx, "当前是子代理会话，项目负责人模式开关用于主对话。", "warning");
         return;
       }
       const command = String(args ?? "").trim().toLowerCase();
       if (command === "on" || command === "off") { setEnabled(command === "on", ctx); return; }
       if (command === "status") { notify(ctx, statusLines(ctx).join("\n")); return; }
-      const items = [state.on ? "● 转述：开   （点一下关闭）" : "○ 转述：关   （点一下开启）",
-        "转述者提示词：" + (state.prompt ?? DEFAULT_PROMPT), "查看当前配置"];
-      const pick = await ctx.ui?.select?.("转述设置", items);
+      const items = [state.on ? "● 项目负责人：开   （点一下关闭）" : "○ 项目负责人：关   （点一下开启）",
+        "项目负责人提示词：" + (state.prompt ?? DEFAULT_PROMPT), "查看当前配置"];
+      const pick = await ctx.ui?.select?.("项目负责人设置", items);
       if (!pick) return;
-      if (pick.startsWith("● 转述") || pick.startsWith("○ 转述")) { setEnabled(!state.on, ctx); return; }
+      if (pick.startsWith("● 项目负责人") || pick.startsWith("○ 项目负责人")) { setEnabled(!state.on, ctx); return; }
       if (pick.startsWith("查看当前配置")) { notify(ctx, statusLines(ctx).join("\n")); return; }
-      if (pick.startsWith("转述者提示词")) {
+      if (pick.startsWith("项目负责人提示词")) {
         const names = listPrompts();
-        if (!names.length) { notify(ctx, `没有可用的转述者提示词：${personaDir()}`, "warning"); return; }
-        const selected = await ctx.ui?.select?.("选择转述者提示词", names);
+        if (!names.length) { notify(ctx, `没有可用的项目负责人提示词（兼容转述者-* 文件名）：${personaDir()}`, "warning"); return; }
+        const selected = await ctx.ui?.select?.("选择项目负责人提示词", names);
         if (!selected || !names.includes(selected)) return;
         state.prompt = selected;
         persist(ctx);
